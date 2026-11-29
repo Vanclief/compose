@@ -17,6 +17,13 @@
 //
 //	compose descriptions -out descriptions.json .
 //
+// The check subcommand runs Go best-practice checks (built-in convention
+// checks, go vet, and golangci-lint with compose's embedded configuration, plus
+// optional nilaway and race-detector tests):
+//
+//	compose check ./...
+//	compose check -since origin/master ./...
+//
 // Exit codes are 0 on success, 1 on a runtime error and 2 on a usage error.
 package main
 
@@ -29,6 +36,7 @@ import (
 const usage = `Usage: compose <command> [flags]
 
 Commands:
+  check          run Go best-practice and convention checks
   reference      render the API reference page of an OpenAPI spec
   descriptions   write the doc comments of Go types for api.Descriptions
   help           show this help
@@ -48,6 +56,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	switch args[0] {
+	case "check":
+		return runCheck(args[1:], stdout, stderr)
 	case "reference":
 		return runReference(args[1:], stdout, stderr)
 	case "descriptions":

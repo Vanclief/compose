@@ -185,17 +185,20 @@ Reports of something that is simply wrong are just as welcome. A failing test or
 
 ## CLI
 
-The `compose` binary previews API reference pages and writes the comments of Go types for the route registry:
+The `compose` binary previews API reference pages, writes the comments of Go types for the route registry, and runs Go best-practice checks:
 
 ```
 go install github.com/vanclief/compose/cmd/compose@latest
 compose reference -head openapi.yaml -base previous.yaml -serve 127.0.0.1:8090
 compose descriptions -out descriptions.json .
+compose check ./...
 ```
 
 The first serves the reference page of `openapi.yaml` with what changed since `previous.yaml`, rendered again on every reload. Use `-out page.html` instead of `-serve` to write a standalone file.
 
 The second writes the doc comments of the types under the current directory, and of their fields, to `descriptions.json`. The registry loads that file with `api.Descriptions`, so its documents describe what the comments describe. A type declared more than once in a package, such as in a `cgo` and a `!cgo` file, is left out with its fields and named in a warning, so the file is the same on every platform and never describes the wrong declaration. The types of a `package main` are also written under `main` only when it is the only main package read that declares types. With two or more, a warning names them, so run the command on one command's directories at a time.
+
+The third runs built-in Go convention checks (no explicit semicolons outside three-clause `for` headers; classify `ez` errors with `ez.ErrorCode` rather than matching `ez.ErrorMessage`), `go vet`, and `golangci-lint` (v2) with an embedded configuration covering `errcheck`, `errorlint`, `exhaustive`, `govet` (including `nilness` and `unusedwrite`), `bodyclose`, `nilerr`, `sqlclosecheck`, `staticcheck`, `ineffassign`, and `unused`. Pass `-since <rev>` to report only findings on lines changed since a git revision (plus untracked `.go` files), `-nil` to also run `nilaway`, `-race` to also run `go test -count=1 -race`, or `-print-config` to print the embedded `golangci-lint` v2 config.
 
 ## Contributing
 
