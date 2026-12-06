@@ -48,6 +48,10 @@
 // in through the OAuth server of the oauth subpackage, which supplies Auth
 // and guards the endpoint.
 //
+// Config.OnToolCall receives every finished tool call, of the transport and
+// of Server.CallTool, with its arguments, its result and its duration, so an
+// app can record how agents use the server and improve what they read.
+//
 // Server.Snapshot returns the catalog as JSON; commit it and compare it in a
 // test to catch unintended changes. Server.Reference renders a page that
 // shows every tool, function and term exactly as the agent sees them.
@@ -117,6 +121,48 @@ type Config struct {
 	// text: a panic in a tool handler or in a function a script calls, with
 	// its stack, and internal failures of the script runtime. Optional.
 	OnError func(ctx context.Context, err error)
+	// OnToolCall, when set, receives every tool call once it has finished, of
+	// the transport and of Server.CallTool alike, so an app can record how
+	// agents use the server. It runs before the client gets the result, on
+	// the goroutine of the call, so it should return quickly, and calls can
+	// run at the same time, so it must be safe for concurrent use. ctx is
+	// the context of the call: for the transport it descends from the
+	// context of the HTTP request, so it carries what a handler wrapped
+	// around Server.Handler put there, such as the caller. A panic in it
+	// goes to OnError and the client still gets the result. Optional.
+	OnToolCall func(ctx context.Context, call ToolCall)
+}
+
+// ToolCall is one finished tool call, as Config.OnToolCall receives it.
+type ToolCall struct {
+	// Tool is the name of the tool: one of the fixed tools, run_script or
+	// the tool of a function of Config.Tools.
+	Tool string
+	// Function is the full catalog name the call names, whether or not the
+	// catalog has it: the name argument of call_function, trimmed, or the
+	// function of a promoted tool. Empty for every other tool, and for a
+	// call_function whose name is missing or not a string.
+	Function string
+	// Arguments are the JSON arguments of the call as the client sent them,
+	// before the defaults of the input schema are applied, or nil when it
+	// sent none. For Server.CallTool they are the encoded args. They are the
+	// client's own bytes: they can hold a secret the function takes, such as
+	// a password, and the code of a script, so an app that stores them
+	// removes what it must not keep.
+	Arguments json.RawMessage
+	// Text is the text the client gets: the result, or the error line, cut
+	// to MaxOutputBytes as the client sees it, or the refusal of arguments
+	// the tool cannot validate or decode, which is not cut. The result of a
+	// function is the response of the REST API, so an app that only
+	// measures the answer stores its length, not the text.
+	Text string
+	// Failed is the failed flag the client gets (isError): invalid
+	// arguments, an error of Config.Auth, an unknown function, a REST error,
+	// a script that failed or a panic.
+	Failed bool
+	// Duration is the time from the arrival of the call at the tool to its
+	// result, the REST requests it made included.
+	Duration time.Duration
 }
 
 // AuthFunc turns the bearer token of an MCP request into REST headers. The

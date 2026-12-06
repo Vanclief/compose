@@ -2,6 +2,13 @@
 
 Each section names the release its changes ship in; dates are on [GitHub releases](https://github.com/Vanclief/compose/releases), which also document the earlier versions.
 
+## v1.42.0
+
+### Highlights
+
+- **MCP: `Config.OnToolCall` receives every finished tool call.** A server told its app nothing about how agents use it. The REST requests of `call_function` reached the app's request log, but the catalog tools answer in-process, so what an agent searched for, which functions and terms it asked about, the script it wrote and the arguments a call was refused for left no trace. `OnToolCall(ctx, call)` now runs once per tool call, after it finished and before the client gets the result, for the transport and for `Server.CallTool` alike. `mcp.ToolCall` holds the tool's name, the function the call names (`Function`: the `name` of `call_function`, or the function of a promoted tool), the JSON arguments as the client sent them, the text and the failed flag the client got, and the duration. Arguments the input schema refuses are reported too, as a failed call. For the transport, `ctx` descends from the context of the HTTP request, so it carries what a handler wrapped around `Server.Handler` put there, such as the caller the app resolved from the token. The hook runs on the goroutine of the call, so it should return quickly, and a panic in it goes to `OnError` while the client still gets its result. The arguments are the client's own bytes and the text of a function is the response of the REST API: an app that stores calls removes the secrets its functions take and keeps the length of the text, not the text. Without it nothing changes.
+- **Route registry: `OperationInfo.Request` is the request type of an operation.** `Registry.Operations` listed the method, the paths, the operationId and the flags of each operation, and not the type it was registered with. `Request` is `Req` of `api.POST[Req, Res]` as a `reflect.Type`, so an app can tell by type what a request holds, for example which fields carry a value that must not be logged, and match it to a function of its MCP server by `Method` and `SpecPath`. Code that compares an `OperationInfo` with a literal now sets `Request`.
+
 ## v1.41.2
 
 ### Highlights

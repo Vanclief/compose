@@ -12,6 +12,7 @@ import (
 	"runtime/debug"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -288,16 +289,17 @@ func addTool[In any](s *Server, tool *mcp.Tool, handle func(context.Context, *mc
 	}
 
 	s.srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		started := time.Now()
 		handle, invalid := prepare(req.Params.Arguments)
 		if handle == nil {
 			// Arguments that break the schema are answered uncut, as the
 			// SDK's typed tools answer them.
-			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: invalid}}, IsError: true}, nil
+			return s.answer(ctx, req, tool.Name, started, invalid, true), nil
 		}
-		result := s.serveTool(ctx, req, tool.Name, func(call *caller) (string, bool) {
+		text, failed := s.serveTool(ctx, req, tool.Name, func(call *caller) (string, bool) {
 			return handle(ctx, req, call)
 		})
-		return result, nil
+		return s.answer(ctx, req, tool.Name, started, text, failed), nil
 	})
 	s.tools = append(s.tools, registeredTool{tool: tool, prepare: prepare})
 	return nil
@@ -629,12 +631,14 @@ func (s *Server) addFunctionTool(name string) error {
 	}
 
 	s.srv.AddTool(tool, func(ctx context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		result := s.serveTool(ctx, req, tool.Name, func(call *caller) (string, bool) {
+		started := time.Now()
+		text, failed := s.serveTool(ctx, req, tool.Name, func(call *caller) (string, bool) {
 			return run(ctx, req, call, req.Params.Arguments)
 		})
-		return result, nil
+		return s.answer(ctx, req, tool.Name, started, text, failed), nil
 	})
 	s.tools = append(s.tools, registeredTool{tool: tool, prepare: prepare})
+	s.promoted[tool.Name] = name
 	return nil
 }
 
@@ -661,11 +665,11 @@ func (c *Catalog) toolDescription(f *Function) string {
 	return strings.Join(lines, "\n")
 }
 
-// serveTool answers one tool call of the transport: it maps the bearer token
+// serveTool runs one tool call of the transport: it maps the bearer token
 // of req to REST headers with Config.Auth, forwards the request headers and
 // runs handle through runTool.
-func (s *Server) serveTool(ctx context.Context, req *mcp.CallToolRequest, name string, handle func(*caller) (string, bool)) *mcp.CallToolResult {
-	text, failed := s.runTool(ctx, name, func() (string, bool) {
+func (s *Server) serveTool(ctx context.Context, req *mcp.CallToolRequest, name string, handle func(*caller) (string, bool)) (string, bool) {
+	return s.runTool(ctx, name, func() (string, bool) {
 		header, err := s.cfg.Auth(ctx, bearerToken(req))
 		if err != nil {
 			return errorText(err), true
@@ -677,10 +681,60 @@ func (s *Server) serveTool(ctx context.Context, req *mcp.CallToolRequest, name s
 		}
 		return handle(call)
 	})
+}
+
+// answer is the result of one tool call of the transport, which it reports
+// to Config.OnToolCall first.
+func (s *Server) answer(ctx context.Context, req *mcp.CallToolRequest, name string, started time.Time, text string, failed bool) *mcp.CallToolResult {
+	s.report(ctx, name, req.Params.Arguments, started, text, failed)
 	return &mcp.CallToolResult{
 		Content: []mcp.Content{&mcp.TextContent{Text: text}},
 		IsError: failed,
 	}
+}
+
+// report hands a finished tool call to Config.OnToolCall. A panic in the
+// hook goes to Config.OnError, so the client still gets its result.
+func (s *Server) report(ctx context.Context, name string, args json.RawMessage, started time.Time, text string, failed bool) {
+	if s.cfg.OnToolCall == nil {
+		return
+	}
+	defer func() {
+		value := recover()
+		if value != nil && s.cfg.OnError != nil {
+			s.cfg.OnError(ctx, ez.New(ez.EINTERNAL, fmt.Sprintf("mcp: Config.OnToolCall panicked on %s: %v\n%s", name, value, debug.Stack()), nil))
+		}
+	}()
+	s.cfg.OnToolCall(ctx, ToolCall{
+		Tool:      name,
+		Function:  s.calledFunction(name, args),
+		Arguments: args,
+		Text:      text,
+		Failed:    failed,
+		Duration:  time.Since(started),
+	})
+}
+
+// calledFunction is the full name of the function a tool call names: the
+// function of a promoted tool, or the name argument of call_function,
+// trimmed. It is "" for every other tool, and for a call_function whose
+// arguments do not decode or whose name is not a string.
+func (s *Server) calledFunction(tool string, args json.RawMessage) string {
+	name, ok := s.promoted[tool]
+	if ok {
+		return name
+	}
+	if tool != "call_function" || len(args) == 0 {
+		return ""
+	}
+	// The key is read from a map: a struct field would also take a key in
+	// another case, such as Name, which the input schema refuses. Arguments
+	// that do not decode name no function.
+	var in map[string]json.RawMessage
+	_ = json.Unmarshal(args, &in)
+	var called string
+	_ = json.Unmarshal(in["name"], &called)
+	return strings.TrimSpace(called)
 }
 
 // runTool runs one tool call and returns the text handle reports, cut to the
