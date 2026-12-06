@@ -261,6 +261,10 @@ type OperationInfo struct {
 	Hidden      bool
 	Public      bool     // no authentication (api.Public)
 	Produces    []string // 200 response media types, the primary one first
+	// Request is the request type the operation was registered with, Req of
+	// api.POST[Req, Res], so an app can tell by type what a request holds,
+	// such as a field whose value must not be logged.
+	Request reflect.Type
 }
 
 // Operations returns the registered operations in registration order.
@@ -279,6 +283,7 @@ func (r *Registry) Operations() []OperationInfo {
 			Hidden:      op.hidden,
 			Public:      op.public,
 			Produces:    slices.Clone(op.produces),
+			Request:     op.reqType,
 		}
 	}
 	return out

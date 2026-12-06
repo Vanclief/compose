@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
@@ -265,6 +266,7 @@ func TestOperations(t *testing.T) {
 	require.Equal(t, api.OperationInfo{
 		Method: http.MethodPatch, Path: "/runs/:id", SpecPath: "/runs/{id}", OperationID: "runs.update", Tag: "runs",
 		Produces: []string{echo.MIMEApplicationJSON},
+		Request:  reflect.TypeFor[fixture.UpdateRequest](),
 	}, ops[3])
 	require.True(t, ops[4].Hidden)
 	require.Equal(t, []string{"application/pdf"}, ops[6].Produces)

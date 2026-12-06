@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/vanclief/ez"
@@ -22,10 +23,13 @@ const defaultMaxOutputBytes = 24000
 // Server is an MCP server over one REST API. Build it with New and mount
 // Handler on an HTTP route.
 type Server struct {
-	cfg          Config
-	catalog      *Catalog
-	srv          *mcp.Server
-	tools        []registeredTool
+	cfg     Config
+	catalog *Catalog
+	srv     *mcp.Server
+	tools   []registeredTool
+	// promoted maps the tool name of each function of Config.Tools to the
+	// function's full name, for ToolCall.Function.
+	promoted     map[string]string
 	maxOutput    int
 	cutHint      string
 	instructions string
@@ -111,6 +115,7 @@ func New(cfg Config) (*Server, error) {
 		maxOutput: cfg.MaxOutputBytes,
 		cutHint:   cutHint,
 		scripts:   newScriptLimiter(cfg.Script.MaxConcurrent),
+		promoted:  map[string]string{},
 	}
 	if cfg.Script.Enabled {
 		// Build the shared script runtime now so the first script does not
@@ -285,16 +290,19 @@ func (s *Server) CallTool(ctx context.Context, header http.Header, name string, 
 		}
 		raw = data
 	}
+	started := time.Now()
 	handle, invalid := s.tools[i].prepare(raw)
 	if handle == nil {
 		// The transport answers arguments it cannot validate or decode before
 		// the handler runs, uncut.
+		s.report(ctx, name, raw, started, invalid, true)
 		return invalid, true, nil
 	}
 	call := &caller{s: s, header: header}
 	text, failed := s.runTool(ctx, name, func() (string, bool) {
 		return handle(ctx, nil, call)
 	})
+	s.report(ctx, name, raw, started, text, failed)
 	return text, failed, nil
 }
 
