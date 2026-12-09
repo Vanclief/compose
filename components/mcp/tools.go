@@ -843,14 +843,17 @@ func (s *Server) callErrorText(name string, err error) string {
 // WhoAmI response, runs one at a time. Every caller is claimed before it
 // takes a slot: by its bearer token before the WhoAmI call, or by the
 // WhoAmI response after it, so it is refused at once while its own script
-// still runs. The slot is taken only after the WhoAmI call and the Allow
+// still runs. A caller that ScriptConfig.CallerKey gives a key is claimed by
+// that key after the WhoAmI call, besides its bearer token or in place of
+// its WhoAmI response, so the callers that share a key run one at a time
+// between them. The slot is taken only after the WhoAmI call and the Allow
 // check, so a caller without credentials the API accepts never takes one.
 // Other WhoAmI failures, such as an outage, are reported as what they are.
 // Internal failures of the runtime also go to Config.OnError.
 func (s *Server) runScript(ctx context.Context, req *mcp.CallToolRequest, call *caller, in scriptInput) (string, bool) {
 	token := bearerToken(req)
 	if token != "" {
-		release, err := s.scripts.claim(scriptKey(token, nil))
+		release, err := s.scripts.claim(scriptKey("token", []byte(token)))
 		if err != nil {
 			return errorText(err), true
 		}
@@ -867,8 +870,18 @@ func (s *Server) runScript(ctx context.Context, req *mcp.CallToolRequest, call *
 	if s.cfg.Script.Allow != nil && !s.cfg.Script.Allow(ctx, me) {
 		return errorText(ez.New(ez.ENOTAUTHORIZED, "mcp: run_script is not enabled for this account", nil)), true
 	}
-	if token == "" {
-		release, err := s.scripts.claim(scriptKey("", me))
+	key := ""
+	if s.cfg.Script.CallerKey != nil {
+		named := s.cfg.Script.CallerKey(ctx, me)
+		if named != "" {
+			key = scriptKey("caller", []byte(named))
+		}
+	}
+	if key == "" && token == "" {
+		key = scriptKey("whoami", me)
+	}
+	if key != "" {
+		release, err := s.scripts.claim(key)
 		if err != nil {
 			return errorText(err), true
 		}
@@ -894,14 +907,12 @@ func (s *Server) runScript(ctx context.Context, req *mcp.CallToolRequest, call *
 	return text, true
 }
 
-// scriptKey identifies the caller of a script by its bearer token, or by its
-// WhoAmI response when it sent none. Both are hashed, so the limiter holds no
-// credentials, and prefixed, so a token cannot pose as a WhoAmI response.
-func scriptKey(token string, me []byte) string {
-	if token != "" {
-		sum := sha256.Sum256([]byte(token))
-		return "token:" + hex.EncodeToString(sum[:])
-	}
-	sum := sha256.Sum256(me)
-	return "whoami:" + hex.EncodeToString(sum[:])
+// scriptKey identifies the caller of a script by value, which is of kind
+// "token" (its bearer token), "whoami" (its WhoAmI response) or "caller"
+// (what ScriptConfig.CallerKey returned for it). The value is hashed, so the
+// limiter holds no credentials, and prefixed with its kind, so a token cannot
+// pose as a WhoAmI response or as a caller key.
+func scriptKey(kind string, value []byte) string {
+	sum := sha256.Sum256(value)
+	return kind + ":" + hex.EncodeToString(sum[:])
 }

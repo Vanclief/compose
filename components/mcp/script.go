@@ -27,6 +27,7 @@ const (
 	defaultScriptTimeout       = 5 * time.Second
 	defaultScriptMaxCalls      = 200
 	defaultScriptMaxConcurrent = 4
+	defaultScriptSlotWait      = time.Second
 	// maxScriptBytes caps the source of one script.
 	maxScriptBytes = 64 * 1024
 	// maxScriptLogLines and maxScriptLogBytes cap the console.log output
@@ -68,9 +69,6 @@ const (
 	// RangeError, about 3000 frames deep, and native code past the last
 	// check still has 64 KiB.
 	scriptStackLimit = 960 << 10
-	// scriptSlotWait is how long a script waits for a free slot when
-	// MaxConcurrent scripts are already running.
-	scriptSlotWait = time.Second
 )
 
 // scriptUsage is the contract shown to the agent in the run_script tool
@@ -922,23 +920,28 @@ func scriptErrorLine(frames []string, codeLines int) int {
 // scriptLimiter bounds the scripts running at once: MaxConcurrent across all
 // callers and one per caller.
 type scriptLimiter struct {
-	slots   chan struct{}
-	mu      sync.Mutex
-	running map[string]bool
+	slots    chan struct{}
+	slotWait time.Duration
+	mu       sync.Mutex
+	running  map[string]bool
 }
 
-func newScriptLimiter(maxConcurrent int) *scriptLimiter {
+// newScriptLimiter applies the ScriptConfig defaults of MaxConcurrent and
+// SlotWait.
+func newScriptLimiter(maxConcurrent int, slotWait time.Duration) *scriptLimiter {
 	if maxConcurrent <= 0 {
 		maxConcurrent = defaultScriptMaxConcurrent
 	}
-	return &scriptLimiter{slots: make(chan struct{}, maxConcurrent), running: map[string]bool{}}
+	if slotWait <= 0 {
+		slotWait = defaultScriptSlotWait
+	}
+	return &scriptLimiter{slots: make(chan struct{}, maxConcurrent), slotWait: slotWait, running: map[string]bool{}}
 }
 
-// slot takes one of the MaxConcurrent slots. It refuses after
-// scriptSlotWait when every slot stays busy. Call the returned function when
-// the script ends.
+// slot takes one of the MaxConcurrent slots. It refuses after SlotWait when
+// every slot stays busy. Call the returned function when the script ends.
 func (l *scriptLimiter) slot(ctx context.Context) (func(), error) {
-	timer := time.NewTimer(scriptSlotWait)
+	timer := time.NewTimer(l.slotWait)
 	defer timer.Stop()
 	select {
 	case l.slots <- struct{}{}:

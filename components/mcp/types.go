@@ -246,19 +246,27 @@ type Concept struct {
 // Concurrency: MaxConcurrent bounds the scripts running at once across all
 // callers, and each caller runs one script at a time. Both refusals are
 // ERESOURCEEXHAUSTED: a caller whose script is still running is refused at
-// once, and a script that finds every slot busy waits briefly first. Callers
-// are told apart by a hash of their bearer token, or of the JSON their
-// WhoAmI call returns when the request carries none. Every request claims
-// its caller before it takes a slot: by its bearer token before the WhoAmI
-// call, or by the WhoAmI response after it, so it is refused at once while
-// its own script is still running. Every request makes the WhoAmI call and
-// the Allow check before it takes a slot, so a caller without credentials
-// the API accepts never takes one. A script takes only the memory it uses,
-// up to the linear memory maximum, so the scripts of one Server hold at most
-// MaxConcurrent times that maximum plus overhead; several Servers
-// in one process each allow that many. The ceiling does not bound the REST
-// handler or the rest of the process, and decoding a call's arguments in
-// Go can briefly cost tens of MiB of heap per MiB of JSON.
+// once, and a script that finds every slot busy waits for one first, as long
+// as SlotWait. A script that waits holds no memory of the sandbox, and a
+// caller has at most one waiting. Callers are told apart by a hash of their
+// bearer token, or of the JSON their WhoAmI call returns when the request
+// carries none, so a person who holds two tokens is two callers. CallerKey
+// gives the caller a key of the app's choosing, for example the user id in
+// the WhoAmI response, and then the tokens of one person run one script at a
+// time between them. Every request claims its caller before it takes a slot:
+// by its bearer token before the WhoAmI call, and after it by the key of
+// CallerKey, or by the WhoAmI response when it has neither, so it is refused
+// at once while its own script is still running. Every request makes the
+// WhoAmI call and the Allow check before it takes a slot, so a caller
+// without credentials the API accepts never takes one. These limits are
+// kept in the Server, so each process that serves the API counts its own:
+// two processes run twice MaxConcurrent scripts, and a caller one script in
+// each. A script takes only the memory it uses, up to the linear memory
+// maximum, so the scripts of one Server hold at most MaxConcurrent times
+// that maximum plus overhead; several Servers in one process each allow
+// that many. The ceiling does not bound the REST handler or the rest of the
+// process, and decoding a call's arguments in Go can briefly cost tens of
+// MiB of heap per MiB of JSON.
 //
 // Who may run scripts: New requires Config.WhoAmI when run_script is
 // enabled, and every run first calls that function with the caller's
@@ -294,6 +302,20 @@ type ScriptConfig struct {
 	// MaxConcurrent bounds the scripts running at once across all callers;
 	// defaults to 4. Each caller runs one script at a time.
 	MaxConcurrent int
+	// SlotWait is how long a script waits for a free slot when MaxConcurrent
+	// scripts are already running; it is refused when none frees in that
+	// time. Defaults to 1s. Timeout starts once the script has its slot, so
+	// a run_script call can last its WhoAmI call, SlotWait and Timeout
+	// together.
+	SlotWait time.Duration
+	// CallerKey, when set, names the caller a script runs for: it receives
+	// the JSON the WhoAmI function returned for the caller's credentials,
+	// and the callers it gives the same key run one script at a time between
+	// them. Use it to count a person once whatever tokens they hold, for
+	// example by the user id of the WhoAmI response. Nil, or an empty key,
+	// tells callers apart by their bearer token, or by the WhoAmI response
+	// when the request carries none.
+	CallerKey func(ctx context.Context, whoami json.RawMessage) string
 }
 
 // Caller invokes catalog functions with the credentials of the current MCP
