@@ -114,7 +114,7 @@ func New(cfg Config) (*Server, error) {
 		catalog:   catalog,
 		maxOutput: cfg.MaxOutputBytes,
 		cutHint:   cutHint,
-		scripts:   newScriptLimiter(cfg.Script.MaxConcurrent),
+		scripts:   newScriptLimiter(cfg.Script.MaxConcurrent, cfg.Script.SlotWait),
 		promoted:  map[string]string{},
 	}
 	if cfg.Script.Enabled {

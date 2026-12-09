@@ -977,12 +977,35 @@ func TestServerRunScriptClaimBeforeSlot(t *testing.T) {
 // single slot busy with its own script its second script is refused at once
 // as already running instead of waiting for the slot.
 func TestServerRunScriptClaimWithoutTokenBeforeSlot(t *testing.T) {
-	shop := shopApp()
-	entered := make(chan struct{}, 2)
-	unblock := make(chan struct{})
 	cfg := shopConfig(t)
 	cfg.Script.Enabled = true
 	cfg.Script.MaxConcurrent = 1
+	entered, unblock := blockItems(&cfg)
+	s := newShopServer(t, cfg)
+
+	first := runScriptAsync(t, connect(t, s, ""), `return api.items.list_items({limit: 1}).length`)
+	<-entered
+
+	start := time.Now()
+	text, failed := callTool(t, connect(t, s, ""), "run_script", map[string]any{"code": "return 2"})
+	assert.True(t, failed)
+	assert.Equal(t, "error "+ez.ERESOURCEEXHAUSTED+": a script is already running for this account; wait for it to finish", text)
+	assert.Less(t, time.Since(start), defaultScriptSlotWait)
+
+	close(unblock)
+	res := <-first
+	require.NotNil(t, res)
+	require.Len(t, res.Content, 1)
+	assert.False(t, res.IsError)
+	assert.Equal(t, "1", res.Content[0].(*mcp.TextContent).Text)
+}
+
+// blockItems makes cfg serve the shop with a /items that sends on entered and
+// then blocks until unblock is closed.
+func blockItems(cfg *Config) (entered chan struct{}, unblock chan struct{}) {
+	shop := shopApp()
+	entered = make(chan struct{}, 2)
+	unblock = make(chan struct{})
 	cfg.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/items" {
 			entered <- struct{}{}
@@ -993,16 +1016,29 @@ func TestServerRunScriptClaimWithoutTokenBeforeSlot(t *testing.T) {
 		}
 		shop.ServeHTTP(w, r)
 	})
+	return entered, unblock
+}
+
+// TestServerRunScriptSlotWait: a Server waits for a free slot as long as
+// ScriptConfig.SlotWait, so with a short one a script that finds the only
+// slot busy is refused before the default wait ends.
+func TestServerRunScriptSlotWait(t *testing.T) {
+	cfg := shopConfig(t)
+	cfg.Script.Enabled = true
+	cfg.Script.MaxConcurrent = 1
+	cfg.Script.SlotWait = 50 * time.Millisecond
+	entered, unblock := blockItems(&cfg)
 	s := newShopServer(t, cfg)
 
-	first := runScriptAsync(t, connect(t, s, ""), `return api.items.list_items({limit: 1}).length`)
+	first := runScriptAsync(t, connect(t, s, "a:x"), `return api.items.list_items({limit: 1}).length`)
 	<-entered
 
+	session := connect(t, s, "b:x")
 	start := time.Now()
-	text, failed := callTool(t, connect(t, s, ""), "run_script", map[string]any{"code": "return 2"})
+	text, failed := callTool(t, session, "run_script", map[string]any{"code": "return 2"})
 	assert.True(t, failed)
-	assert.Equal(t, "error "+ez.ERESOURCEEXHAUSTED+": a script is already running for this account; wait for it to finish", text)
-	assert.Less(t, time.Since(start), scriptSlotWait)
+	assert.Equal(t, "error "+ez.ERESOURCEEXHAUSTED+": too many scripts are running; try again shortly", text)
+	assert.Less(t, time.Since(start), defaultScriptSlotWait)
 
 	close(unblock)
 	res := <-first
@@ -1012,19 +1048,140 @@ func TestServerRunScriptClaimWithoutTokenBeforeSlot(t *testing.T) {
 	assert.Equal(t, "1", res.Content[0].(*mcp.TextContent).Text)
 }
 
-// TestServerScriptKey: callers are keyed by a hash of the bearer token, or
-// of the WhoAmI response, in separate key spaces.
+// TestServerRunScriptTokensShareWhoAmI: without CallerKey a caller with a
+// bearer token is told apart by the token alone, so two tokens whose WhoAmI
+// responses are equal run their scripts at once.
+func TestServerRunScriptTokensShareWhoAmI(t *testing.T) {
+	cfg := shopConfig(t)
+	cfg.Script.Enabled = true
+	cfg.Script.MaxConcurrent = 2
+	entered, unblock := blockItems(&cfg)
+	s := newShopServer(t, cfg)
+
+	first := runScriptAsync(t, connect(t, s, "a:x"), `return api.items.list_items({limit: 1}).length`)
+	<-entered
+
+	text, failed := callTool(t, connect(t, s, "a:y"), "run_script", map[string]any{"code": "return 2"})
+	assert.False(t, failed)
+	assert.Equal(t, "2", text)
+
+	close(unblock)
+	res := <-first
+	require.NotNil(t, res)
+	require.Len(t, res.Content, 1)
+	assert.False(t, res.IsError)
+	assert.Equal(t, "1", res.Content[0].(*mcp.TextContent).Text)
+}
+
+// TestServerRunScriptCallerKey: with CallerKey the callers it gives the same
+// key run one script at a time between them, so a second token of the person
+// whose script is running is refused at once, after its WhoAmI call. A caller
+// it gives no key is told apart by its token and runs.
+func TestServerRunScriptCallerKey(t *testing.T) {
+	cfg := shopConfig(t)
+	cfg.Script.Enabled = true
+	cfg.Script.MaxConcurrent = 2
+	cfg.Script.CallerKey = func(ctx context.Context, whoami json.RawMessage) string {
+		var me struct {
+			Key string `json:"key"`
+		}
+		err := json.Unmarshal(whoami, &me)
+		if err != nil {
+			return ""
+		}
+		if me.Key == "phone" || me.Key == "laptop" {
+			return "person-1"
+		}
+		return ""
+	}
+	entered, unblock := blockItems(&cfg)
+	s := newShopServer(t, cfg)
+
+	first := runScriptAsync(t, connect(t, s, "phone:x"), `return api.items.list_items({limit: 1}).length`)
+	<-entered
+
+	start := time.Now()
+	text, failed := callTool(t, connect(t, s, "laptop:x"), "run_script", map[string]any{"code": "return 2"})
+	assert.True(t, failed)
+	assert.Equal(t, "error "+ez.ERESOURCEEXHAUSTED+": a script is already running for this account; wait for it to finish", text)
+	assert.Less(t, time.Since(start), defaultScriptSlotWait)
+
+	text, failed = callTool(t, connect(t, s, "other:x"), "run_script", map[string]any{"code": "return 3"})
+	assert.False(t, failed)
+	assert.Equal(t, "3", text)
+
+	close(unblock)
+	res := <-first
+	require.NotNil(t, res)
+	require.Len(t, res.Content, 1)
+	assert.False(t, res.IsError)
+	assert.Equal(t, "1", res.Content[0].(*mcp.TextContent).Text)
+
+	// Once the person's script ends, their other token runs.
+	text, failed = callTool(t, connect(t, s, "laptop:x"), "run_script", map[string]any{"code": "return 4"})
+	assert.False(t, failed)
+	assert.Equal(t, "4", text)
+}
+
+// TestServerRunScriptCallerKeyWithoutToken: a caller without a bearer token
+// is claimed by the key CallerKey gives it, so it is refused at once while a
+// script of a token with the same key runs. When CallerKey gives it no key it
+// is still claimed by its WhoAmI response, so its own second script is
+// refused at once.
+func TestServerRunScriptCallerKeyWithoutToken(t *testing.T) {
+	cases := []struct {
+		name       string
+		key        string
+		firstToken string
+	}{
+		{name: "key shared with a token", key: "person-1", firstToken: "phone:x"},
+		{name: "no key", key: "", firstToken: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := shopConfig(t)
+			cfg.Script.Enabled = true
+			cfg.Script.MaxConcurrent = 2
+			cfg.Script.CallerKey = func(ctx context.Context, whoami json.RawMessage) string {
+				return tc.key
+			}
+			entered, unblock := blockItems(&cfg)
+			s := newShopServer(t, cfg)
+
+			first := runScriptAsync(t, connect(t, s, tc.firstToken), `return api.items.list_items({limit: 1}).length`)
+			<-entered
+
+			start := time.Now()
+			text, failed := callTool(t, connect(t, s, ""), "run_script", map[string]any{"code": "return 2"})
+			assert.True(t, failed)
+			assert.Equal(t, "error "+ez.ERESOURCEEXHAUSTED+": a script is already running for this account; wait for it to finish", text)
+			assert.Less(t, time.Since(start), defaultScriptSlotWait)
+
+			close(unblock)
+			res := <-first
+			require.NotNil(t, res)
+			require.Len(t, res.Content, 1)
+			assert.False(t, res.IsError)
+			assert.Equal(t, "1", res.Content[0].(*mcp.TextContent).Text)
+		})
+	}
+}
+
+// TestServerScriptKey: callers are keyed by a hash of the bearer token, of
+// the WhoAmI response or of the key CallerKey returned, in separate key
+// spaces.
 func TestServerScriptKey(t *testing.T) {
-	token := scriptKey("key:secret", []byte(`{"id":1}`))
+	token := scriptKey("token", []byte("key:secret"))
 	assert.True(t, strings.HasPrefix(token, "token:"), token)
 	assert.NotContains(t, token, "secret")
-	assert.Equal(t, token, scriptKey("key:secret", []byte(`{"id":2}`)))
 
-	me := scriptKey("", []byte(`{"id":1}`))
+	me := scriptKey("whoami", []byte(`{"id":1}`))
 	assert.True(t, strings.HasPrefix(me, "whoami:"), me)
 	assert.NotContains(t, me, "id")
-	assert.NotEqual(t, me, scriptKey("", []byte(`{"id":2}`)))
+	assert.NotEqual(t, me, scriptKey("whoami", []byte(`{"id":2}`)))
 
-	// A token equal to a WhoAmI response does not share its key.
-	assert.NotEqual(t, scriptKey(`{"id":1}`, nil), me)
+	// A token equal to a WhoAmI response or to a caller key does not share
+	// its key.
+	assert.NotEqual(t, scriptKey("token", []byte(`{"id":1}`)), me)
+	assert.NotEqual(t, scriptKey("token", []byte("7")), scriptKey("caller", []byte("7")))
 }

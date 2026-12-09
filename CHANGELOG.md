@@ -2,6 +2,15 @@
 
 Each section names the release its changes ship in; dates are on [GitHub releases](https://github.com/Vanclief/compose/releases), which also document the earlier versions.
 
+## v1.43.0
+
+### Highlights
+
+- **MCP: `ScriptConfig.SlotWait` sets how long a script waits for a free slot.** When `MaxConcurrent` scripts are already running, the next one waits for a slot and is refused with `too many scripts are running` when none frees in time. The wait was one second and an app could not change it, so a busy moment refused scripts that a few more seconds would have run. `SlotWait` is that wait; zero keeps one second. A script that waits holds none of the sandbox's memory, and a caller has at most one waiting.
+- **MCP: `ScriptConfig.CallerKey` names the caller that runs one script at a time.** A server tells callers apart by their bearer token, so a person who connected two clients holds two tokens and ran two scripts at once, and with as many tokens as `MaxConcurrent` could keep every slot busy. `CallerKey(ctx, whoami)` receives the JSON the `WhoAmI` function returned and answers a key, such as the user id, and the callers with the same key run one script at a time between them: the second is refused at once with `a script is already running for this account`, after its `WhoAmI` call. Nil, or an empty key, tells callers apart as before.
+
+No default changes: a server that sets neither field runs scripts as it did. The limits are counted in each `Server`, so an app that runs in several processes allows `MaxConcurrent` scripts in each, and a caller one script in each.
+
 ## v1.42.0
 
 ### Highlights

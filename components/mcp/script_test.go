@@ -928,7 +928,7 @@ return "x".repeat(1 << 20)`)
 }
 
 func TestScriptConcurrencyLimit(t *testing.T) {
-	limiter := newScriptLimiter(1)
+	limiter := newScriptLimiter(1, 0)
 
 	releaseA, err := limiter.claim("a")
 	require.NoError(t, err)
@@ -950,7 +950,7 @@ func TestScriptConcurrencyLimit(t *testing.T) {
 	require.Error(t, err)
 	assert.Equal(t, ez.ERESOURCEEXHAUSTED, ez.ErrorCode(err))
 	assert.Contains(t, err.Error(), "too many scripts")
-	assert.GreaterOrEqual(t, time.Since(start), scriptSlotWait)
+	assert.GreaterOrEqual(t, time.Since(start), defaultScriptSlotWait)
 
 	// A slot freed while waiting is taken.
 	time.AfterFunc(100*time.Millisecond, releaseSlot)
@@ -973,7 +973,33 @@ func TestScriptConcurrencyLimit(t *testing.T) {
 	assert.Empty(t, limiter.running)
 	assert.Empty(t, limiter.slots)
 
-	assert.Equal(t, defaultScriptMaxConcurrent, cap(newScriptLimiter(0).slots))
+	assert.Equal(t, defaultScriptMaxConcurrent, cap(newScriptLimiter(0, 0).slots))
+}
+
+// TestScriptSlotWait: a script waits for a slot as long as SlotWait, so a
+// short wait gives up before the default and a long one outlasts a script
+// that ends after the default.
+func TestScriptSlotWait(t *testing.T) {
+	short := newScriptLimiter(1, 50*time.Millisecond)
+	_, err := short.slot(context.Background())
+	require.NoError(t, err)
+
+	start := time.Now()
+	_, err = short.slot(context.Background())
+	require.Error(t, err)
+	assert.Equal(t, ez.ERESOURCEEXHAUSTED, ez.ErrorCode(err))
+	waited := time.Since(start)
+	assert.GreaterOrEqual(t, waited, 50*time.Millisecond)
+	assert.Less(t, waited, defaultScriptSlotWait)
+
+	long := newScriptLimiter(1, time.Minute)
+	release, err := long.slot(context.Background())
+	require.NoError(t, err)
+
+	time.AfterFunc(defaultScriptSlotWait+200*time.Millisecond, release)
+	release, err = long.slot(context.Background())
+	require.NoError(t, err)
+	release()
 }
 
 // TestScriptWasmMemoryIsCapped: the embedded QuickJS binary is the output of
