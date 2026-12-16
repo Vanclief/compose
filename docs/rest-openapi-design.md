@@ -311,11 +311,12 @@ Rules enforced at registration (fail boot):
   `?name=Perez, Ana` is the one item `Perez, Ana`, and a client sends several items as
   repeated keys, the form the document describes. Empty values are still dropped. Use it
   for a list of free text, such as names; a client that joins the items of such a list with
-  commas then sends one item, which an `enum`, an integer type or a string type with a
-  format or a pattern, such as a UUID, refuses, and a plain string type takes. The tag must
-  read `true` or `false`, and registration refuses it, whatever it reads, on anything but
-  an array query parameter: a scalar, a path parameter, a header, whose lines are
-  comma-separated lists by RFC 9110, a form value, a body field and any field of a
+  commas then sends one item, which an `enum`, an integer type, or a format or a pattern
+  that a comma breaks, such as a UUID, refuses, and any other string type takes: a plain
+  string, a URI, a pattern that allows a comma. The tag must read `true` or `false`, and
+  registration refuses it, whatever it reads, on anything but an array query parameter: a
+  scalar, a path parameter, a header, whose lines are comma-separated lists by RFC 9110,
+  a form value or a file field, a body field, an unexported field and any field of a
   response type. The documents do not change with it, and the try-it form of the
   reference page, where the items of an array are typed separated by commas, cannot send
   an item that holds one. An `example` tag on a list of strings is itself read as a

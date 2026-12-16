@@ -1002,7 +1002,7 @@ func TestErrors(t *testing.T) {
 		{"split tag on a path parameter", reflect.TypeFor[splitPath](), true, `openapi.splitPath.IDs: the split tag applies only to an array query parameter`},
 		{"split tag on a body field", reflect.TypeFor[splitBody](), true, `openapi.splitBody.Tags: the split tag is read only on an array query parameter; drop the tag`},
 		{"split tag on a response field", reflect.TypeFor[splitBody](), false, `openapi.splitBody.Tags: the split tag is read only on an array query parameter of a request type, and this is a response type; drop the tag, or give the request a type of its own`},
-		{"split tag on a form value", reflect.TypeFor[splitForm](), true, `openapi.splitForm.Tags: the split tag is read only on an array query parameter; drop the tag`},
+		{"split tag on a file field", reflect.TypeFor[splitForm](), true, `openapi.splitForm.Tags: the split tag is read only on an array query parameter; drop the tag`},
 		{"split tag on a query-tagged response field", reflect.TypeFor[splitArray](), false, `openapi.splitArray.Tags: the split tag is read only on an array query parameter of a request type, and this is a response type; drop the tag, or give the request a type of its own`},
 		{"split tag on an unexported request field", reflect.TypeFor[splitUnexported](), true, `openapi.splitUnexported.tags: the split tag is read only on an array query parameter; drop the tag`},
 		{"split tag on an unexported response field", reflect.TypeFor[splitUnexported](), false, `openapi.splitUnexported.tags: the split tag is read only on an array query parameter of a request type, and this is a response type; drop the tag, or give the request a type of its own`},
