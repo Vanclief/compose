@@ -21,7 +21,7 @@ var allowedTags = map[string]bool{
 	"exclusiveMaximum": true, "multipleOf": true, "minLength": true, "maxLength": true,
 	"pattern": true, "minItems": true, "maxItems": true, "uniqueItems": true, "enum": true,
 	"format": true, "doc": true, "example": true, "deprecated": true, "hidden": true,
-	"nullable": true, "bun": true, "db": true, "yaml": true, "xml": true,
+	"nullable": true, "split": true, "bun": true, "db": true, "yaml": true, "xml": true,
 	"mapstructure": true, "validate": true,
 }
 
@@ -48,7 +48,9 @@ var allowedTags = map[string]bool{
 // or form tag on an unexported or embedded field, which nothing reads, or on
 // a field another one hides (see shadowedParamTags), nullable:"false" on a
 // types.Optional of a struct (see ignoresNonNull), and minItems or maxItems
-// on a fixed-size array. A response type is refused a pointer-receiver
+// on a fixed-size array. A split tag is refused on every field but a path,
+// query or header parameter of a request type, where buildParams judges it:
+// nothing else reads it. A response type is refused a pointer-receiver
 // marshaler held by value in a map (see lostMarshalers). A field that holds
 // a url.URL is refused, as is one that holds an interface type with methods
 // in a request (see unsupportedType).
@@ -97,6 +99,16 @@ func lintWalk(t reflect.Type, request bool, seen map[reflect.Type]bool, problems
 					*problems = append(*problems, fmt.Sprintf("%s.%s: the %s tag is never read on an unexported or embedded field; declare an exported, named field", t, f.Name, key))
 				}
 			}
+		}
+		// buildParams reads the split tag of a parameter of a request type
+		// and refuses it where it does not apply; on any other field, a
+		// response's and an unexported one included, nothing reads it.
+		_, split := f.Tag.Lookup("split")
+		if split && !request {
+			*problems = append(*problems, fmt.Sprintf("%s.%s: the split tag is read only on an array query parameter of a request type, and this is a response type; drop the tag, or give the request a type of its own", t, f.Name))
+		}
+		if split && request && !isParam(f) {
+			*problems = append(*problems, fmt.Sprintf("%s.%s: the split tag is read only on an array query parameter; drop the tag", t, f.Name))
 		}
 		if !f.IsExported() {
 			_, nullableStruct := f.Tag.Lookup("nullable")
@@ -699,6 +711,17 @@ func lintParamTags(t reflect.Type, embedded bool, seen map[paramVisit]bool, prob
 		}
 		lintParamTags(f.Type, false, seen, problems)
 	}
+}
+
+// isParam reports a field tagged path, query or header.
+func isParam(f reflect.StructField) bool {
+	for _, loc := range paramLocations {
+		_, tagged := f.Tag.Lookup(loc)
+		if tagged {
+			return true
+		}
+	}
+	return false
 }
 
 // tagKeys returns the keys of a conventional `key:"value" key2:"value"` tag.

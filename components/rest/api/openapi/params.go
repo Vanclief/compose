@@ -19,6 +19,7 @@ type Param struct {
 	Index      []int        // reflect field index path into the request struct
 	Doc        string       // doc tag, or the field's comment (WithDescriptions)
 	Deprecated bool
+	Unsplit    bool // split:"false": each value of a query array is one item, never split at commas
 }
 
 var paramLocations = []string{"path", "query", "header"}
@@ -93,6 +94,21 @@ func buildParams(reg *registry, t reflect.Type) ([]Param, error) {
 		schema.Description = ""
 		schema.Deprecated = false
 
+		// The tag has a use only on a query array, which a client can send
+		// as repeated keys: a header is a comma-separated list by its RFC,
+		// and a path parameter comes as one value, so its commas are all
+		// that separate its items.
+		split, err := huma.ParseBoolTag(f, "split", true)
+		if err != nil {
+			problems = append(problems, fmt.Sprintf("%s: %s", where, ez.ErrorMessage(err)))
+			continue
+		}
+		_, tagged := f.Tag.Lookup("split")
+		if tagged && (in != "query" || schema.Type != huma.TypeArray) {
+			problems = append(problems, fmt.Sprintf("%s: the split tag applies only to an array query parameter, where split:\"false\" keeps a value with a comma as one item; drop the tag", where))
+			continue
+		}
+
 		params = append(params, Param{
 			Name:       name,
 			In:         in,
@@ -101,6 +117,7 @@ func buildParams(reg *registry, t reflect.Type) ([]Param, error) {
 			Index:      f.Index,
 			Doc:        huma.FieldDoc(reg, parent, f),
 			Deprecated: deprecated,
+			Unsplit:    !split,
 		})
 	}
 

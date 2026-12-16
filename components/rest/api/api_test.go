@@ -1260,6 +1260,89 @@ func TestHeaderList(t *testing.T) {
 	requireError(t, rec, http.StatusBadRequest, "header x-tags.1 must be one of")
 }
 
+type unsplitRequest struct {
+	requests.NoRules
+	Names  []string  `json:"-" query:"name" split:"false" example:"[\"Perez, Ana\"]"`
+	Kinds  []string  `json:"-" query:"kind" split:"false" enum:"a,b"`
+	Counts []int     `json:"-" query:"count" split:"false"`
+	Tags   []string  `json:"-" query:"tag"`
+	Lone   *[]string `json:"-" query:"lone" split:"false"`
+	Split  []string  `json:"-" query:"split" split:"true"`
+}
+
+// TestQueryArraySplitFalse: an array query parameter tagged split:"false"
+// takes each value as one item, commas and all, so an item that holds a
+// comma can be sent alone. The schema checks the whole item, the item count
+// follows, and an array without the tag is still split.
+func TestQueryArraySplitFalse(t *testing.T) {
+	e := newEcho()
+	reg := api.New(e, api.Public())
+	var got *unsplitRequest
+	api.GET(reg.Group("/people"), "", "list", func(ctx context.Context, req *unsplitRequest) (fixture.HealthResponse, error) {
+		got = req
+		return fixture.HealthResponse{}, nil
+	})
+	reg.Ready()
+	send := func(query string) *httptest.ResponseRecorder {
+		got = nil
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/people?"+query, nil))
+		return rec
+	}
+
+	// A lone value is one item; without the tag its commas separate two.
+	rec := send("name=Perez,%20Ana&tag=a,b&lone=x,y")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, []string{"Perez, Ana"}, got.Names)
+	require.Equal(t, []string{"a", "b"}, got.Tags)
+	require.Equal(t, []string{"x,y"}, *got.Lone)
+
+	// An example tag is a comma-separated list for a list of strings, so
+	// the example of an item that holds a comma is written as JSON.
+	raw, err := reg.Spec(api.V31)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"Perez, Ana"`)
+
+	// split:"true" is the default said aloud.
+	rec = send("split=a,b")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, []string{"a", "b"}, got.Split)
+
+	// Repeated values are one item each, and empty ones are dropped, as
+	// without the tag.
+	rec = send("name=Ana&name=&name=Perez,%20Ana")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, []string{"Ana", "Perez, Ana"}, got.Names)
+
+	// The schema checks the item as sent: the list a client joined with
+	// commas is one item no enum value equals, and no integer.
+	rec = send("kind=a,b")
+	requireError(t, rec, http.StatusBadRequest, "query kind.0 must be one of")
+	rec = send("count=1,2")
+	requireError(t, rec, http.StatusBadRequest, "query count.0 must be integer")
+	rec = send("count=1&count=2")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, []int{1, 2}, got.Counts)
+
+	// One value is one item toward MaxParameterValues, whatever its commas.
+	rec = send("lone=" + ones(api.MaxParameterValues+1))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Len(t, *got.Lone, 1)
+	rec = send("tag=" + ones(api.MaxParameterValues+1))
+	requireError(t, rec, http.StatusBadRequest, "parameters hold more than")
+
+	// Each repeated value counts, with the items of the other parameters:
+	// half the limit of each is let through, and one value more is not.
+	half := api.MaxParameterValues / 2
+	names := strings.Repeat("name=x&", half)
+	rec = send(names + "tag=" + ones(half))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Len(t, got.Names, half)
+	require.Len(t, got.Tags, half)
+	rec = send(names + "name=x&tag=" + ones(half))
+	requireError(t, rec, http.StatusBadRequest, "parameters hold more than")
+}
+
 func TestNegotiationVary(t *testing.T) {
 	s := newServer(t)
 

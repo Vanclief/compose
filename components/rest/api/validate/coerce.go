@@ -9,9 +9,12 @@ import (
 
 // Kind describes the schema type a parameter is coerced to.
 // Type is one of "string", "integer", "number", "boolean" or "array".
+// Unsplit says each value of an array is one item, commas and all: a lone
+// value is not split at its commas.
 type Kind struct {
-	Type  string
-	Items *Kind
+	Type    string
+	Items   *Kind
+	Unsplit bool
 }
 
 // MaxExactNumber is the length of the longest JSON number literal without an
@@ -31,7 +34,7 @@ const MaxExactNumber = 64
 // a number past that range, or that is no JSON literal (+5 or 007, which an
 // integer takes), stays the raw string. Booleans accept
 // exactly "true" and "false", arrays take repeated values or one
-// comma-separated value. A
+// comma-separated value, unless the kind is Unsplit. A
 // value that does not parse is returned as the raw string so validation
 // reports a type error. No values means absent and returns nil.
 func Coerce(values []string, kind Kind) any {
@@ -79,7 +82,7 @@ func Coerce(values []string, kind Kind) any {
 		return values[0]
 	case "array":
 		items := values
-		if len(values) == 1 {
+		if len(values) == 1 && !kind.Unsplit {
 			items = strings.Split(values[0], ",")
 		}
 		itemKind := Kind{Type: "string"}

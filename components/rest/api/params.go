@@ -74,7 +74,7 @@ func setParams(req reflect.Value, params []openapi.Param, values [][]string) err
 		if p.In == "header" && derefType(field.Type()) == timeType {
 			err = setHTTPTime(field, values[i][0])
 		} else {
-			err = setValue(field, values[i])
+			err = setValue(field, values[i], p.Unsplit)
 		}
 		if ez.ErrorCode(err) == ez.EINTERNAL {
 			return ez.New(ez.EINTERNAL, fmt.Sprintf("could not set %s parameter %s", p.In, p.Name), err)
@@ -213,10 +213,12 @@ func derefType(t reflect.Type) reflect.Type {
 	return t
 }
 
-func setValue(v reflect.Value, values []string) error {
+// setValue stores values into v. A slice takes the items validate.Coerce
+// made of them: with unsplit each value is one item, else see splitValues.
+func setValue(v reflect.Value, values []string, unsplit bool) error {
 	if v.Kind() == reflect.Pointer {
 		elem := reflect.New(v.Type().Elem())
-		err := setValue(elem.Elem(), values)
+		err := setValue(elem.Elem(), values, unsplit)
 		if err != nil {
 			return ez.Wrap(err)
 		}
@@ -261,10 +263,13 @@ func setValue(v reflect.Value, values []string) error {
 	}
 
 	if v.Kind() == reflect.Slice {
-		items := splitValues(values)
+		items := values
+		if !unsplit {
+			items = splitValues(values)
+		}
 		slice := reflect.MakeSlice(v.Type(), len(items), len(items))
 		for i, item := range items {
-			err := setValue(slice.Index(i), []string{item})
+			err := setValue(slice.Index(i), []string{item}, unsplit)
 			if err != nil {
 				return ez.Wrap(err)
 			}

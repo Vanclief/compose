@@ -72,6 +72,10 @@ func TestCoerce(t *testing.T) {
 		{[]string{"1", "2"}, Kind{Type: "array", Items: &intKind}, []any{json.Number("1"), json.Number("2")}},
 		{[]string{"1,x,3"}, Kind{Type: "array", Items: &intKind}, []any{json.Number("1"), "x", json.Number("3")}},
 		{[]string{"a,b"}, Kind{Type: "array"}, []any{"a", "b"}},
+		// Unsplit: each value is one item, commas and all.
+		{[]string{"a,b"}, Kind{Type: "array", Unsplit: true}, []any{"a,b"}},
+		{[]string{"a,b", "c"}, Kind{Type: "array", Unsplit: true}, []any{"a,b", "c"}},
+		{[]string{"1,2"}, Kind{Type: "array", Items: &intKind, Unsplit: true}, []any{"1,2"}},
 	}
 	for _, c := range cases {
 		require.Equal(t, c.want, Coerce(c.values, c.kind), "%v %v", c.values, c.kind.Type)

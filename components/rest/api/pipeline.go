@@ -86,9 +86,12 @@ func (op *operation) serve(c *echo.Context) error {
 		if op.kinds[i].Type != "array" {
 			continue
 		}
-		if p.In == "header" {
+		switch {
+		case p.In == "header":
 			items += headerItems(values[i])
-		} else {
+		case p.Unsplit:
+			items += len(values[i])
+		default:
 			items += arrayItems(values[i])
 		}
 	}

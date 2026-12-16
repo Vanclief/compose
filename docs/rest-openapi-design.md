@@ -173,7 +173,7 @@ Rules enforced at registration (fail boot):
 - tag names come from an allowlist (`json`, `path`, `query`, `header`, `form`, `required`,
   `default`, `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`,
   `minLength`, `maxLength`, `pattern`, `minItems`, `maxItems`, `uniqueItems`, `enum`,
-  `format`, `doc`, `example`, `deprecated`, `hidden`, `nullable`, plus `bun`, `db`, `yaml`,
+  `format`, `doc`, `example`, `deprecated`, `hidden`, `nullable`, `split`, plus `bun`, `db`, `yaml`,
   `xml`, `mapstructure` and `validate`, which the same structs carry for other libraries);
   Echo's `param` is rejected with a pointer to `path`, and `default` on a request type,
   because the registry applies no default: the handler sets it and `doc` describes it. A
@@ -306,9 +306,25 @@ Rules enforced at registration (fail boot):
   value is left, and keeps the items of that split as they are: unlike `GetQueryParams` it
   does not trim them or drop empty ones, so `a, b` has an item ` b`, `a,,b` an empty one,
   and `?tags=a,b&tags=c` is the two items `a,b` and `c`. A lone item that contains a comma
-  cannot be sent: it is split. A field of an embedded struct that another field hides (the same Go
-  name at a shallower depth, or twice at one depth) is refused when it carries one of
-  those tags: Go does not promote it, so the parameter would be neither documented nor read
+  cannot be sent: it is split. `split:"false"` on an array query parameter turns the
+  comma-separated form off for it: each value is one item, commas and all, so
+  `?name=Perez, Ana` is the one item `Perez, Ana`, and a client sends several items as
+  repeated keys, the form the document describes. Empty values are still dropped. Use it
+  for a list of free text, such as names; a client that joins the items of such a list with
+  commas then sends one item, which an `enum`, an integer type, or a format or a pattern
+  that a comma breaks, such as a UUID, refuses, and any other string type takes: a plain
+  string, a URI, a pattern that allows a comma. The tag must read `true` or `false`, and
+  registration refuses it, whatever it reads, on anything but an array query parameter: a
+  scalar, a path parameter, a header, whose lines are comma-separated lists by RFC 9110,
+  a form value or a file field, a body field, an unexported field and any field of a
+  response type. The documents do not change with it, and the try-it form of the
+  reference page, where the items of an array are typed separated by commas, cannot send
+  an item that holds one. An `example` tag on a list of strings is itself read as a
+  comma-separated list, so the example of an item that holds a comma is written as JSON:
+  `example:"[\"Perez, Ana\"]"`. A field of an embedded struct that another field hides
+  (the same Go name at a shallower depth, or twice at one depth) is refused when it
+  carries a `path`, `query`, `header` or `form` tag: Go does not promote it, so the
+  parameter would be neither documented nor read.
 - `Res` is the handler's return type, so the documented response cannot drift from what is
   written; it must not be an interface type, and `*api.Blob` is rejected (a nil pointer would
   need a runtime check; handlers return `api.Blob` by value). Any other pointer `Res` is
@@ -357,7 +373,8 @@ as unknown keys, then bind). Decode once instead.
 4. The operation's `Authenticate` function, unless it is `Public()`. No parameter has been
    coerced and no body byte read yet: `request.GetBody()` is nil inside it.
 5. Coerce declared path, query and header params to the schema's type (integer, number,
-   boolean, array via comma or repeated keys), dropping empty values (`?cursor=` is
+   boolean, array via comma or repeated keys, or via repeated keys alone for a query
+   parameter tagged `split:"false"`), dropping empty values (`?cursor=` is
    absent). An array header is read as an RFC 9110 list: each line is split on commas,
    spaces around the items are trimmed and empty items dropped. An integer is read as an
    int64, else as a uint64, else kept as its digits when it has at most 64 characters (a
@@ -371,7 +388,8 @@ as unknown keys, then bind). Decode once instead.
    Missing stays missing (presence semantics). Before any parameter is coerced, the items
    of the array parameters are counted, all locations together: a path or query parameter
    given once holds the items its commas separate, one given several times one item per
-   value, and a header the non-empty items of all its lines. More than
+   value, a query parameter tagged `split:"false"` one item per value however many times it
+   is given, and a header the non-empty items of all its lines. More than
    `api.MaxParameterValues` (10,000, fixed) is a 400 `parameters hold more than 10000
    values`. Neither the 10,000 query parameters `net/url` parses nor the server's header
    size limit (1 MB by default) bounds the items of one comma-separated value, and the
