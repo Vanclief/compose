@@ -98,6 +98,13 @@ func lintWalk(t reflect.Type, request bool, seen map[reflect.Type]bool, problems
 				}
 			}
 		}
+		// buildParams reads the split tag of a parameter of a request type
+		// and refuses it where it does not apply; on any other field, a
+		// response's and an unexported one included, nothing reads it.
+		_, split := f.Tag.Lookup("split")
+		if split && (!request || !isParam(f)) {
+			*problems = append(*problems, fmt.Sprintf("%s.%s: the split tag is read only on an array query parameter; drop the tag", t, f.Name))
+		}
 		if !f.IsExported() {
 			_, nullableStruct := f.Tag.Lookup("nullable")
 			if request && f.Name == "_" && nullableStruct {
@@ -121,13 +128,6 @@ func lintWalk(t reflect.Type, request bool, seen map[reflect.Type]bool, problems
 			if !allowedTags[key] {
 				*problems = append(*problems, fmt.Sprintf("%s.%s: unknown struct tag %q", t, f.Name, key))
 			}
-		}
-
-		// buildParams reads the split tag of a parameter and refuses it
-		// where it does not apply; on any other field nothing reads it.
-		_, split := f.Tag.Lookup("split")
-		if split && !isParam(f) {
-			*problems = append(*problems, fmt.Sprintf("%s.%s: the split tag is read only on an array query parameter; drop the tag", t, f.Name))
 		}
 
 		// huma merges an embedded struct with no JSON name into the

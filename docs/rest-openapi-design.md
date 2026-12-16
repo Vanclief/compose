@@ -314,8 +314,9 @@ Rules enforced at registration (fail boot):
   commas then sends one item, which an `enum` or an integer type refuses and a string type
   takes. The tag must read `true` or `false`, and registration refuses it on anything but
   an array query parameter: a scalar, a path parameter, a header, whose lines are
-  comma-separated lists by RFC 9110, a form value and a body field. The documents do not
-  change with it, and the try-it form of the reference page, where the items of an array
+  comma-separated lists by RFC 9110, a form value, a body field and any field of a
+  response type. The documents do not change with it, and the try-it form of the
+  reference page, where the items of an array
   are typed separated by commas, cannot send an item that holds one. A field of an embedded struct that another field hides (the same Go
   name at a shallower depth, or twice at one depth) is refused when it carries one of
   those tags: Go does not promote it, so the parameter would be neither documented nor read
