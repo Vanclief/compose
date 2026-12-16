@@ -311,8 +311,9 @@ Rules enforced at registration (fail boot):
   `?name=Perez, Ana` is the one item `Perez, Ana`, and a client sends several items as
   repeated keys, the form the document describes. Empty values are still dropped. Use it
   for a list of free text, such as names; a client that joins the items of such a list with
-  commas then sends one item, which an `enum` or an integer type refuses and a string type
-  takes. The tag must read `true` or `false`, and registration refuses it on anything but
+  commas then sends one item, which an `enum`, an integer type or a string type with a
+  format or a pattern, such as a UUID, refuses, and a plain string type takes. The tag must
+  read `true` or `false`, and registration refuses it, whatever it reads, on anything but
   an array query parameter: a scalar, a path parameter, a header, whose lines are
   comma-separated lists by RFC 9110, a form value, a body field and any field of a
   response type. The documents do not change with it, and the try-it form of the
@@ -371,7 +372,8 @@ as unknown keys, then bind). Decode once instead.
 4. The operation's `Authenticate` function, unless it is `Public()`. No parameter has been
    coerced and no body byte read yet: `request.GetBody()` is nil inside it.
 5. Coerce declared path, query and header params to the schema's type (integer, number,
-   boolean, array via comma or repeated keys), dropping empty values (`?cursor=` is
+   boolean, array via comma or repeated keys, or via repeated keys alone for a query
+   parameter tagged `split:"false"`), dropping empty values (`?cursor=` is
    absent). An array header is read as an RFC 9110 list: each line is split on commas,
    spaces around the items are trimmed and empty items dropped. An integer is read as an
    int64, else as a uint64, else kept as its digits when it has at most 64 characters (a

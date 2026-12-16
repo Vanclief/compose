@@ -525,6 +525,10 @@ type splitScalar struct {
 	Name string `json:"-" query:"name" split:"false"`
 }
 
+type splitTrueScalar struct {
+	Name string `json:"-" query:"name" split:"true"`
+}
+
 type splitHeader struct {
 	Tags []string `json:"-" header:"x-tags" split:"false"`
 }
@@ -993,14 +997,15 @@ func TestErrors(t *testing.T) {
 		{"empty nullable tag", reflect.TypeFor[emptyNullable](), false, `openapi: field 'Note': the nullable tag must be "true" or "false", not ""`},
 		{"path parameter tagged required false", reflect.TypeFor[optionalPath](), true, `openapi: openapi.optionalPath.ID: a path parameter is always required; drop required:"false"`},
 		{"split tag on a scalar query parameter", reflect.TypeFor[splitScalar](), true, `openapi.splitScalar.Name: the split tag applies only to an array query parameter, where split:"false" keeps a value with a comma as one item; drop the tag`},
+		{"split:\"true\" on a scalar query parameter", reflect.TypeFor[splitTrueScalar](), true, `openapi.splitTrueScalar.Name: the split tag applies only to an array query parameter`},
 		{"split tag on a header", reflect.TypeFor[splitHeader](), true, `openapi.splitHeader.Tags: the split tag applies only to an array query parameter`},
 		{"split tag on a path parameter", reflect.TypeFor[splitPath](), true, `openapi.splitPath.IDs: the split tag applies only to an array query parameter`},
 		{"split tag on a body field", reflect.TypeFor[splitBody](), true, `openapi.splitBody.Tags: the split tag is read only on an array query parameter; drop the tag`},
-		{"split tag on a response field", reflect.TypeFor[splitBody](), false, `openapi.splitBody.Tags: the split tag is read only on an array query parameter; drop the tag`},
+		{"split tag on a response field", reflect.TypeFor[splitBody](), false, `openapi.splitBody.Tags: the split tag is read only on an array query parameter of a request type, and this is a response type; drop the tag, or give the request a type of its own`},
 		{"split tag on a form value", reflect.TypeFor[splitForm](), true, `openapi.splitForm.Tags: the split tag is read only on an array query parameter; drop the tag`},
-		{"split tag on a query-tagged response field", reflect.TypeFor[splitArray](), false, `openapi.splitArray.Tags: the split tag is read only on an array query parameter; drop the tag`},
+		{"split tag on a query-tagged response field", reflect.TypeFor[splitArray](), false, `openapi.splitArray.Tags: the split tag is read only on an array query parameter of a request type, and this is a response type; drop the tag, or give the request a type of its own`},
 		{"split tag on an unexported request field", reflect.TypeFor[splitUnexported](), true, `openapi.splitUnexported.tags: the split tag is read only on an array query parameter; drop the tag`},
-		{"split tag on an unexported response field", reflect.TypeFor[splitUnexported](), false, `openapi.splitUnexported.tags: the split tag is read only on an array query parameter; drop the tag`},
+		{"split tag on an unexported response field", reflect.TypeFor[splitUnexported](), false, `openapi.splitUnexported.tags: the split tag is read only on an array query parameter of a request type, and this is a response type; drop the tag, or give the request a type of its own`},
 		{"loose split tag", reflect.TypeFor[splitLoose](), true, `openapi.splitLoose.Tags: the split tag must be "true" or "false", not "no"`},
 		{"bound beyond int8", reflect.TypeFor[fixture.WideBound](), false, "fixture.WideBound.N: maximum 1000 is above the int8 range"},
 		{"json string option in a request", reflect.TypeFor[fixture.StringOption](), true, "fixture.StringOption.N: the json string option is not supported"},

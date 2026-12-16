@@ -104,7 +104,10 @@ func lintWalk(t reflect.Type, request bool, seen map[reflect.Type]bool, problems
 		// and refuses it where it does not apply; on any other field, a
 		// response's and an unexported one included, nothing reads it.
 		_, split := f.Tag.Lookup("split")
-		if split && (!request || !isParam(f)) {
+		if split && !request {
+			*problems = append(*problems, fmt.Sprintf("%s.%s: the split tag is read only on an array query parameter of a request type, and this is a response type; drop the tag, or give the request a type of its own", t, f.Name))
+		}
+		if split && request && !isParam(f) {
 			*problems = append(*problems, fmt.Sprintf("%s.%s: the split tag is read only on an array query parameter; drop the tag", t, f.Name))
 		}
 		if !f.IsExported() {
