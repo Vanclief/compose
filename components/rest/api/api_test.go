@@ -1318,6 +1318,17 @@ func TestQueryArraySplitFalse(t *testing.T) {
 	require.Len(t, *got.Lone, 1)
 	rec = send("tag=" + ones(api.MaxParameterValues+1))
 	requireError(t, rec, http.StatusBadRequest, "parameters hold more than")
+
+	// Each repeated value counts, with the items of the other parameters:
+	// half the limit of each is let through, and one value more is not.
+	half := api.MaxParameterValues / 2
+	names := strings.Repeat("name=x&", half)
+	rec = send(names + "tag=" + ones(half))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Len(t, got.Names, half)
+	require.Len(t, got.Tags, half)
+	rec = send(names + "name=x&tag=" + ones(half))
+	requireError(t, rec, http.StatusBadRequest, "parameters hold more than")
 }
 
 func TestNegotiationVary(t *testing.T) {

@@ -48,7 +48,9 @@ var allowedTags = map[string]bool{
 // or form tag on an unexported or embedded field, which nothing reads, or on
 // a field another one hides (see shadowedParamTags), nullable:"false" on a
 // types.Optional of a struct (see ignoresNonNull), and minItems or maxItems
-// on a fixed-size array. A response type is refused a pointer-receiver
+// on a fixed-size array. A split tag is refused on every field but a path,
+// query or header parameter of a request type, where buildParams judges it:
+// nothing else reads it. A response type is refused a pointer-receiver
 // marshaler held by value in a map (see lostMarshalers). A field that holds
 // a url.URL is refused, as is one that holds an interface type with methods
 // in a request (see unsupportedType).

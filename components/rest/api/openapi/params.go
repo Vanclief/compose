@@ -94,8 +94,10 @@ func buildParams(reg *registry, t reflect.Type) ([]Param, error) {
 		schema.Description = ""
 		schema.Deprecated = false
 
-		// Only a query array is split at commas by rule: a header is a
-		// comma-separated list by its RFC, and a path holds one value.
+		// The tag has a use only on a query array, which a client can send
+		// as repeated keys: a header is a comma-separated list by its RFC,
+		// and a path parameter comes as one value, so its commas are all
+		// that separate its items.
 		split, err := huma.ParseBoolTag(f, "split", true)
 		if err != nil {
 			problems = append(problems, fmt.Sprintf("%s: %s", where, ez.ErrorMessage(err)))
