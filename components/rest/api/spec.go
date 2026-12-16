@@ -222,6 +222,7 @@ func (op *operation) compile(compiler *validate.Compiler, res *openapi.Result) e
 	op.kinds = make([]validate.Kind, len(op.params))
 	for i, p := range op.params {
 		op.kinds[i] = kindOf(p.Schema, res.Components)
+		op.kinds[i].Unsplit = p.Unsplit
 	}
 	ref, _, ok := res.BodyRef(op.reqType)
 	if ok {

@@ -21,7 +21,7 @@ var allowedTags = map[string]bool{
 	"exclusiveMaximum": true, "multipleOf": true, "minLength": true, "maxLength": true,
 	"pattern": true, "minItems": true, "maxItems": true, "uniqueItems": true, "enum": true,
 	"format": true, "doc": true, "example": true, "deprecated": true, "hidden": true,
-	"nullable": true, "bun": true, "db": true, "yaml": true, "xml": true,
+	"nullable": true, "split": true, "bun": true, "db": true, "yaml": true, "xml": true,
 	"mapstructure": true, "validate": true,
 }
 
@@ -121,6 +121,13 @@ func lintWalk(t reflect.Type, request bool, seen map[reflect.Type]bool, problems
 			if !allowedTags[key] {
 				*problems = append(*problems, fmt.Sprintf("%s.%s: unknown struct tag %q", t, f.Name, key))
 			}
+		}
+
+		// buildParams reads the split tag of a parameter and refuses it
+		// where it does not apply; on any other field nothing reads it.
+		_, split := f.Tag.Lookup("split")
+		if split && !isParam(f) {
+			*problems = append(*problems, fmt.Sprintf("%s.%s: the split tag is read only on an array query parameter; drop the tag", t, f.Name))
 		}
 
 		// huma merges an embedded struct with no JSON name into the
@@ -699,6 +706,17 @@ func lintParamTags(t reflect.Type, embedded bool, seen map[paramVisit]bool, prob
 		}
 		lintParamTags(f.Type, false, seen, problems)
 	}
+}
+
+// isParam reports a field tagged path, query or header.
+func isParam(f reflect.StructField) bool {
+	for _, loc := range paramLocations {
+		_, tagged := f.Tag.Lookup(loc)
+		if tagged {
+			return true
+		}
+	}
+	return false
 }
 
 // tagKeys returns the keys of a conventional `key:"value" key2:"value"` tag.
