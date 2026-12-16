@@ -1262,11 +1262,12 @@ func TestHeaderList(t *testing.T) {
 
 type unsplitRequest struct {
 	requests.NoRules
-	Names  []string  `json:"-" query:"name" split:"false"`
+	Names  []string  `json:"-" query:"name" split:"false" example:"[\"Perez, Ana\"]"`
 	Kinds  []string  `json:"-" query:"kind" split:"false" enum:"a,b"`
 	Counts []int     `json:"-" query:"count" split:"false"`
 	Tags   []string  `json:"-" query:"tag"`
 	Lone   *[]string `json:"-" query:"lone" split:"false"`
+	Split  []string  `json:"-" query:"split" split:"true"`
 }
 
 // TestQueryArraySplitFalse: an array query parameter tagged split:"false"
@@ -1295,6 +1296,17 @@ func TestQueryArraySplitFalse(t *testing.T) {
 	require.Equal(t, []string{"Perez, Ana"}, got.Names)
 	require.Equal(t, []string{"a", "b"}, got.Tags)
 	require.Equal(t, []string{"x,y"}, *got.Lone)
+
+	// An example tag is a comma-separated list for a list of strings, so
+	// the example of an item that holds a comma is written as JSON.
+	raw, err := reg.Spec(api.V31)
+	require.NoError(t, err)
+	require.Contains(t, string(raw), `"Perez, Ana"`)
+
+	// split:"true" is the default said aloud.
+	rec = send("split=a,b")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	require.Equal(t, []string{"a", "b"}, got.Split)
 
 	// Repeated values are one item each, and empty ones are dropped, as
 	// without the tag.

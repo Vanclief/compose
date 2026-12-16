@@ -316,10 +316,13 @@ Rules enforced at registration (fail boot):
   an array query parameter: a scalar, a path parameter, a header, whose lines are
   comma-separated lists by RFC 9110, a form value, a body field and any field of a
   response type. The documents do not change with it, and the try-it form of the
-  reference page, where the items of an array
-  are typed separated by commas, cannot send an item that holds one. A field of an embedded struct that another field hides (the same Go
-  name at a shallower depth, or twice at one depth) is refused when it carries one of
-  those tags: Go does not promote it, so the parameter would be neither documented nor read
+  reference page, where the items of an array are typed separated by commas, cannot send
+  an item that holds one. An `example` tag on a list of strings is itself read as a
+  comma-separated list, so the example of an item that holds a comma is written as JSON:
+  `example:"[\"Perez, Ana\"]"`. A field of an embedded struct that another field hides
+  (the same Go name at a shallower depth, or twice at one depth) is refused when it
+  carries a `path`, `query`, `header` or `form` tag: Go does not promote it, so the
+  parameter would be neither documented nor read.
 - `Res` is the handler's return type, so the documented response cannot drift from what is
   written; it must not be an interface type, and `*api.Blob` is rejected (a nil pointer would
   need a runtime check; handlers return `api.Blob` by value). Any other pointer `Res` is
