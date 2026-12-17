@@ -61,6 +61,30 @@ jobs:
       - name: Test
         run: go test ./... -count=1 -race
 
+  lint:
+    # Reports only problems the pull request adds: master has older ones that
+    # .golangci.yml also finds, and they must not block unrelated work
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history so the merge base with the target branch is reachable
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # The version is exact because a new release can report new problems.
+      # README.md names the same one, so move both together
+      - uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+          args: --new-from-merge-base=origin/${{ github.base_ref }}
+
   test-go-1-27:
     # Go 1.27 runs encoding/json on encoding/json/v2, whose rules the OpenAPI
     # generator and the route registry follow there. With no PostgreSQL service
