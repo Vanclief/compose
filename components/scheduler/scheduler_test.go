@@ -896,3 +896,47 @@ func TestRunDueSkipsBusyRegistrationAndKeepsPending(t *testing.T) {
 	recv(t, s.Idled())
 	assert.Equal(t, int64(1), recurringRuns.Load())
 }
+
+func TestWithClockSteersTheMinuteLoop(t *testing.T) {
+	target := time.Date(2026, 9, 24, 9, 0, 0, 0, time.UTC)
+	var stepped atomic.Bool
+	var reads atomic.Int64
+	clock := func() time.Time {
+		reads.Add(1)
+		if stepped.Load() {
+			return target
+		}
+		return target.Add(-5 * time.Millisecond)
+	}
+
+	s := newTestScheduler(t, WithClock(nil), WithClock(clock), WithClock(nil))
+	fired := make(chan time.Time, 4)
+	require.NoError(t, s.Add("every-1m", Every(time.Minute), func(context.Context) {
+		fired <- s.now()
+	}))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	startReturned := make(chan struct{})
+	go func() {
+		s.Start(ctx)
+		close(startReturned)
+	}()
+
+	// While the clock stands 5ms before the boundary, Start wakes, finds
+	// nothing due and waits for the same boundary again.
+	require.Eventually(t, func() bool { return reads.Load() >= 5 }, waitFor, pollFor)
+	assert.Empty(t, fired)
+
+	stepped.Store(true)
+	assert.Equal(t, target, recv(t, fired))
+
+	cancel()
+	recv(t, startReturned)
+	assert.Empty(t, fired, "the boundary ran once")
+}
+
+func TestWithClockNilKeepsTheRealClock(t *testing.T) {
+	s := newTestScheduler(t, WithClock(nil))
+
+	assert.WithinDuration(t, time.Now(), s.now(), time.Second)
+}

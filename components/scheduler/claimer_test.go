@@ -157,6 +157,33 @@ func TestClaimRefusedSkipsRun(t *testing.T) {
 	assert.Contains(t, buf.String(), `level=DEBUG msg="Job claim refused, skipping" job_id=rec`)
 }
 
+func TestWithClockClaimsZeroTimeBoundary(t *testing.T) {
+	var target time.Time
+	var reads atomic.Int64
+	clock := func() time.Time {
+		if reads.Add(1) == 1 {
+			return target.Add(-5 * time.Millisecond)
+		}
+		return target
+	}
+
+	fc := newFakeClaimer(false, nil)
+	s := newTestScheduler(t, WithClock(clock), WithClaimer(fc))
+	var ran atomic.Bool
+	require.NoError(t, s.Add("rec", Every(time.Minute), func(context.Context) {
+		ran.Store(true)
+	}))
+
+	go s.Start(t.Context())
+	recv(t, s.Idled())
+
+	assert.False(t, ran.Load())
+	claims := fc.getClaims()
+	require.Len(t, claims, 1)
+	assert.Equal(t, target, claims[0].tick)
+	assert.Empty(t, fc.getReleases())
+}
+
 func TestClaimErrorSkipsRunAndLogs(t *testing.T) {
 	fc := newFakeClaimer(true, ez.New(ez.EUNAVAILABLE, "store down", nil))
 	log, buf := newTestLogger()
