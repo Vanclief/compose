@@ -207,6 +207,13 @@ go test ./...
 
 The PostgreSQL tests skip when no server is reachable on `localhost:5432`. CI runs them against PostgreSQL 16 with the race detector; set `COMPOSE_TEST_POSTGRES=1` to make an unreachable server a failure instead of a skip.
 
+Pull requests are checked with [golangci-lint](https://golangci-lint.run), configured in [.golangci.yml](.golangci.yml), and fail only on problems they add. To run the same check:
+
+```
+go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+golangci-lint run --new-from-merge-base=origin/master
+```
+
 ## License
 
 [MIT](LICENSE)
