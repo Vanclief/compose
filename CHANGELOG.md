@@ -2,6 +2,14 @@
 
 Each section names the release its changes ship in; dates are on [GitHub releases](https://github.com/Vanclief/compose/releases), which also document the earlier versions.
 
+## v1.44.2
+
+### Highlights
+
+- **Go 1.26.12 is required**, for five standard library vulnerabilities that govulncheck finds compose's code reaching on Go 1.26.11: excessive allocations when parsing media types in `net/http`, `net/http/httputil` and `mime/multipart` ([GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037)); a small form field name in `mime/multipart` keeping a large `Content-Disposition` header in memory ([GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039)); an HTTP/2 connection to an HTTPS proxy pooled under the target's authority in `net/http` ([GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049)); excessive CPU in IDNA processing in `net/http` ([GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051)); and excessive CPU in `ReverseProxy` when forwarding many trailers ([GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052)). Compose reaches them where it serves HTTP, sends requests with an `http.Client` and parses forms, as `rest.RejectNUL` does. An app that requires this version builds with Go 1.26.12 at least; on the 1.27 line the same fixes are in Go 1.27.5, which also fixes GO-2026-7038 in `encoding/json`.
+- **`golang.org/x/net` v0.64.0**, from v0.62.0, has the fixes of GO-2026-7051 and GO-2026-7052 for its own copy of that code. It requires `golang.org/x/crypto` v0.60.0, which comes with it.
+- **`rest.RejectNUL` lets through a multipart part named only as `name*=`.** Go 1.26.12 and 1.27.5 read a part's field name from `name=` alone, and take the extended `*=` form only for `filename`. Such a part has no field name, so `FormValue`, `FormFile`, `MultipartForm` and `Bind` skip it, and so does `RejectNUL`: a NUL byte written there, as in `name*=UTF-8''k%00k`, no longer gets a 400 and never reaches a handler.
+
 ## v1.44.1
 
 ### Highlights

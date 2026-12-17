@@ -1,6 +1,6 @@
 module github.com/vanclief/compose
 
-go 1.26.11
+go 1.26.12
 
 // v1.26.0 held components/rest/nul.go, a file name Go's module zip refuses
 // (nul is a reserved Windows device name), so the version cannot be fetched.
@@ -36,7 +36,7 @@ require (
 	github.com/vanclief/ez v1.6.0
 	github.com/yuin/goldmark v1.8.6
 	golang.org/x/mod v0.42.0
-	golang.org/x/net v0.62.0
+	golang.org/x/net v0.64.0
 	golang.org/x/text v0.44.0
 	gopkg.in/gomail.v2 v2.0.0-20160411212932-81ebce5c23df
 	gopkg.in/yaml.v3 v3.0.1
@@ -86,7 +86,7 @@ require (
 	github.com/yosida95/uritemplate/v3 v3.0.2 // indirect
 	go.opentelemetry.io/otel v1.44.0 // indirect
 	go.opentelemetry.io/otel/trace v1.44.0 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/crypto v0.60.0 // indirect
 	golang.org/x/oauth2 v0.36.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
