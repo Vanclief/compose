@@ -52,7 +52,7 @@ func TestCheckErrors(t *testing.T) {
 		{name: "flag after package", args: []string{"./...", "-race"}, code: 2, stderr: `compose: unexpected argument "-race": flags go before the packages`},
 		{name: "print-config with race", args: []string{"-print-config", "-race"}, code: 2, stderr: "-print-config cannot be combined"},
 		{name: "print-config with package", args: []string{"-print-config", "."}, code: 2, stderr: "-print-config cannot be combined"},
-		{name: "missing path", args: []string{"./does-not-exist"}, code: 1, stderr: "compose: cannot read ./does-not-exist:"},
+		{name: "missing path", args: []string{"./does-not-exist"}, code: 1, stderr: "compose: cannot load ./does-not-exist:"},
 	}
 
 	for _, tt := range tests {
@@ -69,6 +69,7 @@ func TestCheckErrors(t *testing.T) {
 func TestCheckConventionsSemicolons(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{
+		"go.mod": "module example.com/sample\n\ngo 1.26\n",
 		"good.go": `package sample
 
 func ok() string {
@@ -175,6 +176,31 @@ func fixture() {
 	}
 }
 `,
+		"nested/go.mod": "module example.com/nested\n\ngo 1.26\n",
+		"nested/nested.go": `package nested
+
+func nested() {
+	if x := 1; x > 0 {
+		_ = x
+	}
+}
+`,
+		"other_windows.go": `package sample
+
+func other() {
+	if x := 1; x > 0 {
+		_ = x
+	}
+}
+`,
+		"other_linux.go": `package sample
+
+func other() {
+	if x := 1; x > 0 {
+		_ = x
+	}
+}
+`,
 		".hidden/hidden.go": `package hidden
 
 func hidden() {
@@ -190,10 +216,6 @@ func hidden() {
 	findings, err := checkConventions([]string{"./..."}, "")
 	require.NoError(t, err)
 
-	var got []string
-	for _, f := range findings {
-		got = append(got, f.file+":"+strconv.Itoa(f.line)+":"+f.rule)
-	}
 	require.Equal(t, []string{
 		"bad.go:4:semicolon",
 		"bad.go:7:semicolon",
@@ -201,13 +223,16 @@ func hidden() {
 		"bad.go:11:semicolon",
 		"bad.go:12:semicolon",
 		"bad_test.go:6:semicolon",
+		"other_linux.go:4:semicolon",
+		"other_windows.go:4:semicolon",
 		"suppressed.go:17:semicolon",
-	}, got)
+	}, findingLines(findings))
 }
 
 func TestCheckConventionsEzMessageMatch(t *testing.T) {
 	root := t.TempDir()
 	files := map[string]string{
+		"go.mod": "module example.com/sample\n\ngo 1.26\n",
 		"prod.go": `package sample
 
 import (
@@ -245,6 +270,35 @@ func classify(err error) bool {
 	return myez.ErrorCode(err) == myez.ENOTFOUND
 }
 `,
+		"shadowed.go": `package sample
+
+import (
+	"strings"
+
+	"github.com/vanclief/ez"
+)
+
+type localEz struct{}
+
+func (localEz) ErrorMessage() string { return "local" }
+
+type localStrings struct{}
+
+func (localStrings) Contains(a, b string) bool { return a == b }
+
+func shadowedParameter(ez localEz) bool {
+	return strings.Contains(ez.ErrorMessage(), "local") || ez.ErrorMessage() == "local"
+}
+
+func shadowedVariable(err error) bool {
+	strings := localStrings{}
+	return strings.Contains(ez.ErrorMessage(err), "local")
+}
+
+func notShadowed(err error) bool {
+	return strings.Contains(ez.ErrorMessage(err), "found")
+}
+`,
 		"prod_test.go": `package sample
 
 import (
@@ -268,10 +322,6 @@ func TestMessage(t *testing.T) {
 	findings, err := checkConventions([]string{"./..."}, "")
 	require.NoError(t, err)
 
-	var got []string
-	for _, f := range findings {
-		got = append(got, f.file+":"+strconv.Itoa(f.line)+":"+f.rule)
-	}
 	require.Equal(t, []string{
 		"prod.go:10:ez-message-match",
 		"prod.go:13:ez-message-match",
@@ -279,15 +329,11 @@ func TestMessage(t *testing.T) {
 		"prod.go:19:ez-message-match",
 		"prod.go:22:ez-message-match",
 		"prod.go:25:ez-message-match",
-	}, got)
+		"shadowed.go:27:ez-message-match",
+	}, findingLines(findings))
 }
 
 func TestCheckSinceGitFilter(t *testing.T) {
-	_, err := exec.LookPath("git")
-	if err != nil {
-		t.Skip("git not installed")
-	}
-
 	root := t.TempDir()
 	writeFiles(t, root, map[string]string{
 		"go.mod": "module example.com/sample\n\ngo 1.26\n",
@@ -301,11 +347,7 @@ func legacy() {
 `,
 	})
 
-	runGitIn(t, root, "init")
-	runGitIn(t, root, "config", "user.email", "test@example.com")
-	runGitIn(t, root, "config", "user.name", "Test")
-	runGitIn(t, root, "add", ".")
-	runGitIn(t, root, "commit", "-m", "base")
+	commitAll(t, root)
 
 	// Append a new violation to legacy.go and add an untracked file with a violation.
 	writeFiles(t, root, map[string]string{
@@ -337,13 +379,198 @@ func untracked() {
 	findings, err := checkConventions([]string{"./..."}, "HEAD")
 	require.NoError(t, err)
 
-	var got []string
-	for _, f := range findings {
-		got = append(got, f.file+":"+strconv.Itoa(f.line)+":"+f.rule)
-	}
 	require.Equal(t, []string{
 		"legacy.go:10:semicolon",
 		"untracked.go:4:semicolon",
+	}, findingLines(findings))
+}
+
+func TestCheckConventionsPatterns(t *testing.T) {
+	root := t.TempDir()
+	violation := "func f() {\n\tif x := 1; x > 0 {\n\t\t_ = x\n\t}\n}\n"
+	writeFiles(t, root, map[string]string{
+		"go.mod":         "module example.com/sample\n\ngo 1.26\n",
+		"root.go":        "package sample\n\n" + violation,
+		"sub/sub.go":     "package sub\n\n" + violation,
+		"sub/in/in.go":   "package in\n\n" + violation,
+		"nats.go/lib.go": "package nats\n\n" + violation,
+	})
+	t.Chdir(filepath.Join(root, "sub"))
+
+	tests := []struct {
+		name     string
+		patterns []string
+		want     []string
+	}{
+		{name: "directory", patterns: []string{"."}, want: []string{"sub.go"}},
+		{name: "import path", patterns: []string{"example.com/sample/sub"}, want: []string{"sub.go"}},
+		{name: "import path tree", patterns: []string{"example.com/sample/sub/..."}, want: []string{"in/in.go", "sub.go"}},
+		{name: "import path that ends in .go", patterns: []string{"example.com/sample/nats.go"}, want: []string{"../nats.go/lib.go"}},
+		{name: "file", patterns: []string{"../root.go"}, want: []string{"../root.go"}},
+		{name: "file and its package", patterns: []string{"sub.go", "."}, want: []string{"sub.go"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			findings, err := checkConventions(tt.patterns, "")
+			require.NoError(t, err)
+			var want []string
+			for _, file := range tt.want {
+				want = append(want, filepath.FromSlash(file)+":4:semicolon")
+			}
+			require.Equal(t, want, findingLines(findings))
+		})
+	}
+}
+
+func TestCheckSinceGitConfiguration(t *testing.T) {
+	tests := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "defaults", key: "diff.noprefix", value: "false"},
+		{name: "mnemonic prefix", key: "diff.mnemonicPrefix", value: "true"},
+		{name: "no prefix", key: "diff.noprefix", value: "true"},
+		{name: "relative paths", key: "diff.relative", value: "true"},
+		{name: "external diff", key: "diff.external", value: "true"},
+		{name: "raw paths", key: "core.quotepath", value: "false"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			violation := "func f() {\n\tif x := 1; x > 0 {\n\t\t_ = x\n\t}\n}\n"
+			names := []string{"plain.go", "ünïcode.go", "with space.go"}
+			writeFiles(t, root, map[string]string{"go.mod": "module example.com/sample\n\ngo 1.26\n"})
+			for _, name := range names {
+				writeFiles(t, root, map[string]string{"sub/" + name: "package sub\n"})
+			}
+			commitAll(t, root)
+			runGitIn(t, root, "config", tt.key, tt.value)
+			for _, name := range names {
+				writeFiles(t, root, map[string]string{"sub/" + name: "package sub\n\n" + violation})
+			}
+			writeFiles(t, root, map[string]string{"new file.go": "package sample\n\n" + violation})
+
+			t.Chdir(filepath.Join(root, "sub"))
+			findings, err := checkConventions([]string{"example.com/sample/..."}, "HEAD")
+			require.NoError(t, err)
+			require.Equal(t, []string{
+				filepath.FromSlash("../new file.go") + ":4:semicolon",
+				"plain.go:4:semicolon",
+				"with space.go:4:semicolon",
+				"ünïcode.go:4:semicolon",
+			}, findingLines(findings))
+		})
+	}
+}
+
+func TestCheckSinceLineDirective(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"go.mod":    "module example.com/sample\n\ngo 1.26\n",
+		"sample.go": "package sample\n",
+	})
+	commitAll(t, root)
+	writeFiles(t, root, map[string]string{
+		"sample.go": `package sample
+
+//line template.tmpl:120
+func f() {
+	if x := 1; x > 0 {
+		_ = x
+	}
+	//nolint:semicolon
+	if x := 1; x > 0 {
+		_ = x
+	}
+}
+`,
+	})
+
+	t.Chdir(root)
+	findings, err := checkConventions([]string{"."}, "HEAD")
+	require.NoError(t, err)
+	require.Equal(t, []string{"sample.go:5:semicolon"}, findingLines(findings))
+}
+
+func TestCheckSinceRejectsWhatIsNotARevision(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"go.mod":    "module example.com/sample\n\ngo 1.26\n",
+		"sample.go": "package sample\n",
+	})
+	commitAll(t, root)
+	t.Chdir(root)
+
+	for _, since := range []string{"--cached", "--output=leak.txt", "nope", "HEAD...HEAD"} {
+		t.Run(since, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run([]string{"check", "-since", since}, &stdout, &stderr)
+			require.Equal(t, 1, code)
+			require.Contains(t, stderr.String(), "compose: cannot resolve -since "+since+":")
+			require.NoFileExists(t, filepath.Join(root, "leak.txt"))
+		})
+	}
+}
+
+// TestCommitAllLeavesOuterRepository runs the helper as a git hook would run
+// the tests, with variables that point git at the repository of the hook.
+func TestCommitAllLeavesOuterRepository(t *testing.T) {
+	outer := t.TempDir()
+	writeFiles(t, outer, map[string]string{"outer.txt": "outer\n"})
+	commitAll(t, outer)
+	head := runGitIn(t, outer, "rev-parse", "HEAD")
+	index, err := os.ReadFile(filepath.Join(outer, ".git", "index"))
+	require.NoError(t, err)
+	config, err := os.ReadFile(filepath.Join(outer, ".git", "config"))
+	require.NoError(t, err)
+
+	t.Setenv("GIT_DIR", filepath.Join(outer, ".git"))
+	t.Setenv("GIT_WORK_TREE", outer)
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(outer, ".git", "index"))
+
+	inner := t.TempDir()
+	writeFiles(t, inner, map[string]string{"inner.txt": "inner\n"})
+	commitAll(t, inner)
+	require.Equal(t, "inner.txt\n", runGitIn(t, inner, "ls-files"))
+
+	require.Equal(t, head, runGitIn(t, outer, "rev-parse", "HEAD"))
+	gotIndex, err := os.ReadFile(filepath.Join(outer, ".git", "index"))
+	require.NoError(t, err)
+	require.Equal(t, index, gotIndex)
+	gotConfig, err := os.ReadFile(filepath.Join(outer, ".git", "config"))
+	require.NoError(t, err)
+	require.Equal(t, string(config), string(gotConfig))
+}
+
+func TestParseDiffRanges(t *testing.T) {
+	root, err := resolvePath(t.TempDir())
+	require.NoError(t, err)
+	diff := strings.Join([]string{
+		"diff --git a/a.go b/a.go",
+		"--- a/a.go",
+		"+++ b/a.go",
+		"@@ -1,0 +2,2 @@",
+		"+++ b/other.go",
+		"+x",
+		"@@ -9 +11 @@",
+		"-x",
+		"+y",
+		`diff --git "a/q\"\303\274 .go" "b/q\"\303\274 .go"`,
+		`--- "a/q\"\303\274 .go"` + "\t",
+		`+++ "b/q\"\303\274 .go"` + "\t",
+		"@@ -0,0 +1 @@",
+		"+z",
+		"",
+	}, "\n")
+
+	got, err := parseDiffRanges(root, diff)
+	require.NoError(t, err)
+	require.Equal(t, map[string][]lineRange{
+		filepath.Join(root, "a.go"):    {{start: 2, end: 3}, {start: 11, end: 11}},
+		filepath.Join(root, `q"ü .go`): {{start: 1, end: 1}},
 	}, got)
 }
 
@@ -460,15 +687,7 @@ exit "${STUB_NIL_EXIT:-0}"
 	})
 
 	t.Run("since passes new-from-rev to golangci-lint", func(t *testing.T) {
-		_, err := exec.LookPath("git")
-		if err != nil {
-			t.Skip("git not installed")
-		}
-		runGitIn(t, root, "init")
-		runGitIn(t, root, "config", "user.email", "test@example.com")
-		runGitIn(t, root, "config", "user.name", "Test")
-		runGitIn(t, root, "add", ".")
-		runGitIn(t, root, "commit", "-m", "init")
+		commitAll(t, root)
 		_ = os.Remove(logFile)
 
 		var stdout, stderr bytes.Buffer
@@ -477,7 +696,20 @@ exit "${STUB_NIL_EXIT:-0}"
 
 		logged, err := os.ReadFile(logFile)
 		require.NoError(t, err)
-		require.Contains(t, string(logged), "--new-from-rev=HEAD")
+		head := strings.TrimSpace(runGitIn(t, root, "rev-parse", "HEAD"))
+		require.Contains(t, string(logged), "--new-from-rev="+head+" ./...")
+	})
+
+	t.Run("import paths reach golangci-lint as directories", func(t *testing.T) {
+		_ = os.Remove(logFile)
+
+		var stdout, stderr bytes.Buffer
+		code := run([]string{"check", "example.com/sample"}, &stdout, &stderr)
+		require.Equal(t, 0, code, stdout.String()+stderr.String())
+
+		logged, err := os.ReadFile(logFile)
+		require.NoError(t, err)
+		require.Contains(t, string(logged), ".yml "+root+"\n")
 	})
 
 	t.Run("golangci-lint failure exits 1", func(t *testing.T) {
@@ -550,10 +782,51 @@ func writeStub(t *testing.T, dir, name, body string) {
 	require.NoError(t, err)
 }
 
-func runGitIn(t *testing.T, dir string, args ...string) {
+func findingLines(findings []finding) []string {
+	var lines []string
+	for _, f := range findings {
+		lines = append(lines, f.file+":"+strconv.Itoa(f.line)+":"+f.rule)
+	}
+	return lines
+}
+
+// commitAll makes dir a git repository with its files committed, or skips the
+// test without git. It first removes every GIT_ variable from the environment
+// of the test and leaves out the user's configuration: a git hook that runs the
+// tests sets variables that would point git at the repository of the hook.
+func commitAll(t *testing.T, dir string) {
+	t.Helper()
+	_, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git not installed")
+	}
+
+	for _, entry := range os.Environ() {
+		name, value, _ := strings.Cut(entry, "=")
+		if !strings.HasPrefix(name, "GIT_") {
+			continue
+		}
+		// Setenv restores the variable when the test ends.
+		t.Setenv(name, value)
+		err = os.Unsetenv(name)
+		require.NoError(t, err)
+	}
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+
+	runGitIn(t, dir, "init")
+	runGitIn(t, dir, "config", "user.email", "test@example.com")
+	runGitIn(t, dir, "config", "user.name", "Test")
+	runGitIn(t, dir, "add", ".")
+	runGitIn(t, dir, "commit", "-m", "base")
+}
+
+// runGitIn runs git in a repository made by commitAll and returns its output.
+func runGitIn(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.Command("git", args...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, string(out))
+	return string(out)
 }

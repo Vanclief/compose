@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 
 	"github.com/vanclief/ez"
@@ -81,9 +82,17 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 		packages = []string{"./..."}
 	}
 
+	rev := ""
+	if *since != "" {
+		rev, err = resolveRevision(*since)
+		if err != nil {
+			return fail(stderr, err)
+		}
+	}
+
 	failed := false
 
-	findings, err := checkConventions(packages, *since)
+	findings, err := checkConventions(packages, rev)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -94,7 +103,7 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 		failed = true
 	}
 
-	if *since == "" {
+	if rev == "" {
 		vetArgs := append([]string{"vet"}, packages...)
 		ok, err := runTool("go", vetArgs, stdout, stderr, "go not found in PATH")
 		if err != nil {
@@ -105,7 +114,7 @@ func runCheck(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 
-	lintOK, err := runGolangciLint(packages, *since, stdout, stderr)
+	lintOK, err := runGolangciLint(packages, rev, stdout, stderr)
 	if err != nil {
 		return fail(stderr, err)
 	}
@@ -179,9 +188,37 @@ func runGolangciLint(packages []string, since string, stdout, stderr io.Writer) 
 	if since != "" {
 		args = append(args, "--new-from-rev="+since)
 	}
-	args = append(args, packages...)
+	paths, err := golangciPaths(packages)
+	if err != nil {
+		return false, ez.Wrap(err)
+	}
+	args = append(args, paths...)
 
 	return execTool(bin, args, stdout, stderr)
+}
+
+// golangciPaths replaces each import path pattern with the directories of the
+// packages it matches, because golangci-lint reads every argument as a path.
+func golangciPaths(patterns []string) ([]string, error) {
+	var paths []string
+	for _, pattern := range patterns {
+		if strings.HasPrefix(pattern, ".") || filepath.IsAbs(pattern) || isGoFile(pattern) {
+			paths = append(paths, pattern)
+			continue
+		}
+		packages, err := listPackages([]string{pattern})
+		if err != nil {
+			return nil, ez.Wrap(err)
+		}
+		// Without arguments golangci-lint would check every package.
+		if len(packages) == 0 {
+			return nil, ez.New(ez.EINVALID, pattern+" matched no packages", nil)
+		}
+		for _, pkg := range packages {
+			paths = append(paths, pkg.Dir)
+		}
+	}
+	return paths, nil
 }
 
 func runTool(name string, args []string, stdout, stderr io.Writer, missingMsg string) (bool, error) {

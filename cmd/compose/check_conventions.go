@@ -2,12 +2,14 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/build/constraint"
 	"go/parser"
 	"go/scanner"
 	"go/token"
-	"io/fs"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,6 +25,8 @@ const (
 	ruleEzMessageMatch = "ez-message-match"
 )
 
+// finding is a violation at its physical position, which //line directives do
+// not move, because git diff and //nolint comments go by physical lines.
 type finding struct {
 	file string
 	abs  string
@@ -64,8 +68,8 @@ func (cf *changeFilter) includes(absPath string, line int) bool {
 
 // checkConventions runs compose's built-in Go convention checks across the
 // given package patterns or file paths. When since is non-empty, only findings
-// on lines changed since that git revision (and in untracked .go files) are
-// returned.
+// on lines changed since that git revision, which the caller resolves with
+// resolveRevision, and in untracked .go files are returned.
 func checkConventions(patterns []string, since string) ([]finding, error) {
 	files, err := collectGoFiles(patterns)
 	if err != nil {
@@ -95,9 +99,70 @@ func checkConventions(patterns []string, since string) ([]finding, error) {
 	return findings, nil
 }
 
-// collectGoFiles resolves Go package patterns (such as "./...", "./pkg/...",
-// "./pkg", ".", or a single ".go" file) into a deduplicated, sorted list of
-// Go source files.
+// goPackage holds the fields of go list's output that the checks read.
+type goPackage struct {
+	Dir            string
+	ImportPath     string
+	GoFiles        []string
+	CgoFiles       []string
+	IgnoredGoFiles []string
+	TestGoFiles    []string
+	XTestGoFiles   []string
+	Error          *struct {
+		Err string
+	}
+}
+
+func (p goPackage) files() []string {
+	return slices.Concat(p.GoFiles, p.CgoFiles, p.IgnoredGoFiles, p.TestGoFiles, p.XTestGoFiles)
+}
+
+// listPackages resolves package patterns with go list, so they select the same
+// packages as in every other go command.
+func listPackages(patterns []string) ([]goPackage, error) {
+	args := []string{
+		"list", "-e", "-find",
+		"-json=Dir,ImportPath,GoFiles,CgoFiles,IgnoredGoFiles,TestGoFiles,XTestGoFiles,Error",
+		"--",
+	}
+	out, err := commandOutput("go", append(args, patterns...)...)
+	if err != nil {
+		return nil, ez.New(ez.EINVALID, "cannot list packages: "+ez.ErrorMessage(err), err)
+	}
+
+	var packages []goPackage
+	decoder := json.NewDecoder(strings.NewReader(out))
+	for {
+		var pkg goPackage
+		err := decoder.Decode(&pkg)
+		if errors.Is(err, io.EOF) {
+			return packages, nil
+		}
+		if err != nil {
+			return nil, ez.New(ez.EINTERNAL, "cannot read the output of go list: "+err.Error(), err)
+		}
+		// A package that does not load but has files is still checked: go vet
+		// and golangci-lint report what is wrong with it.
+		if pkg.Error != nil && len(pkg.files()) == 0 {
+			return nil, ez.New(ez.EINVALID, "cannot load "+pkg.ImportPath+": "+pkg.Error.Err, nil)
+		}
+		packages = append(packages, pkg)
+	}
+}
+
+// isGoFile reports whether an argument names a Go file and not a package, by
+// the rule of the go command: an import path can end in ".go" too.
+func isGoFile(arg string) bool {
+	if !strings.HasSuffix(arg, ".go") {
+		return false
+	}
+	info, err := os.Stat(arg)
+	return err == nil && !info.IsDir()
+}
+
+// collectGoFiles resolves package patterns and ".go" file paths into a
+// deduplicated, sorted list of Go source files. The files a build constraint
+// excludes from a package are included.
 func collectGoFiles(patterns []string) ([]targetFile, error) {
 	seen := map[string]bool{}
 	var files []targetFile
@@ -105,7 +170,7 @@ func collectGoFiles(patterns []string) ([]targetFile, error) {
 	addFile := func(path, shown string) error {
 		abs, err := resolvePath(path)
 		if err != nil {
-			return ez.New(ez.EINVALID, "cannot resolve "+shown+": "+err.Error(), err)
+			return ez.Wrap(err)
 		}
 		if seen[abs] {
 			return nil
@@ -115,80 +180,43 @@ func collectGoFiles(patterns []string) ([]targetFile, error) {
 		return nil
 	}
 
+	var packagePatterns []string
 	for _, pattern := range patterns {
-		recursive := false
-		target := pattern
-		if target == "..." {
-			recursive = true
-			target = "."
-		} else if strings.HasSuffix(target, "/...") {
-			recursive = true
-			target = strings.TrimSuffix(target, "/...")
-			if target == "" {
-				target = "."
-			}
-		}
-		target = filepath.FromSlash(target)
-
-		info, err := os.Stat(target)
-		if err != nil {
-			return nil, ez.New(ez.EINVALID, "cannot read "+pattern+": "+err.Error(), err)
-		}
-
-		if !info.IsDir() {
-			if recursive {
-				return nil, ez.New(ez.EINVALID, pattern+" is not a directory", nil)
-			}
-			if strings.HasSuffix(target, ".go") {
-				err = addFile(target, filepath.Clean(target))
-				if err != nil {
-					return nil, ez.Wrap(err)
-				}
-			}
+		if !isGoFile(pattern) {
+			packagePatterns = append(packagePatterns, pattern)
 			continue
 		}
-
-		if !recursive {
-			entries, err := os.ReadDir(target)
-			if err != nil {
-				return nil, ez.New(ez.EINVALID, "cannot read "+target+": "+err.Error(), err)
-			}
-			for _, entry := range entries {
-				name := entry.Name()
-				if entry.IsDir() || !strings.HasSuffix(name, ".go") || isIgnoredName(name) {
-					continue
-				}
-				full := filepath.Join(target, name)
-				if !isRegularFile(full, entry) {
-					continue
-				}
-				err = addFile(full, filepath.Clean(full))
-				if err != nil {
-					return nil, ez.Wrap(err)
-				}
-			}
-			continue
-		}
-
-		root := filepath.Clean(target)
-		err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-			if err != nil {
-				return ez.New(ez.EINVALID, "cannot read "+path+": "+err.Error(), err)
-			}
-			name := entry.Name()
-			if entry.IsDir() {
-				if path != root && isSkippedDir(name) {
-					return filepath.SkipDir
-				}
-				return nil
-			}
-			if !strings.HasSuffix(name, ".go") || isIgnoredName(name) || !isRegularFile(path, entry) {
-				return nil
-			}
-			return addFile(path, filepath.Clean(path))
-		})
+		err := addFile(pattern, filepath.Clean(pattern))
 		if err != nil {
 			return nil, ez.Wrap(err)
+		}
+	}
+
+	if len(packagePatterns) > 0 {
+		packages, err := listPackages(packagePatterns)
+		if err != nil {
+			return nil, ez.Wrap(err)
+		}
+		cwd, err := resolvePath(".")
+		if err != nil {
+			return nil, ez.Wrap(err)
+		}
+		for _, pkg := range packages {
+			dir, err := resolvePath(pkg.Dir)
+			if err != nil {
+				return nil, ez.Wrap(err)
+			}
+			shownDir, err := filepath.Rel(cwd, dir)
+			if err != nil {
+				// No relative path leads to another Windows drive.
+				shownDir = dir
+			}
+			for _, name := range pkg.files() {
+				err = addFile(filepath.Join(dir, name), filepath.Join(shownDir, name))
+				if err != nil {
+					return nil, ez.Wrap(err)
+				}
+			}
 		}
 	}
 
@@ -201,29 +229,13 @@ func collectGoFiles(patterns []string) ([]targetFile, error) {
 func resolvePath(path string) (string, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return "", err
+		return "", ez.New(ez.EINTERNAL, "cannot resolve "+path+": "+err.Error(), err)
 	}
 	resolved, err := filepath.EvalSymlinks(abs)
 	if err != nil {
 		return abs, nil
 	}
 	return resolved, nil
-}
-
-func isIgnoredName(name string) bool {
-	return strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
-}
-
-func isSkippedDir(name string) bool {
-	return name == "vendor" || name == "testdata" || isIgnoredName(name)
-}
-
-func isRegularFile(path string, entry fs.DirEntry) bool {
-	if entry.Type()&fs.ModeSymlink == 0 {
-		return entry.Type().IsRegular()
-	}
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular()
 }
 
 func checkGoFile(tf targetFile) ([]finding, error) {
@@ -233,7 +245,7 @@ func checkGoFile(tf targetFile) ([]finding, error) {
 	}
 
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, tf.shown, src, parser.ParseComments|parser.SkipObjectResolution)
+	file, err := parser.ParseFile(fset, tf.shown, src, parser.ParseComments)
 	if err != nil {
 		// Let go vet / golangci-lint report syntax errors once rather than
 		// failing early with a duplicate parse error.
@@ -372,7 +384,7 @@ func checkSemicolons(tf targetFile, fset *token.FileSet, file *ast.File, src []b
 		if t.tok != token.SEMICOLON || t.lit != ";" || allowed[t.pos] {
 			continue
 		}
-		position := fset.Position(t.pos)
+		position := fset.PositionFor(t.pos, false)
 		findings = append(findings, finding{
 			file: tf.shown,
 			abs:  tf.abs,
@@ -406,15 +418,14 @@ func checkEzMessageMatch(tf targetFile, fset *token.FileSet, file *ast.File) []f
 			if !ok {
 				return true
 			}
-			ident, ok := sel.X.(*ast.Ident)
-			if !ok || ident.Name != stringsPkg {
+			if !isPackageName(sel.X, stringsPkg) {
 				return true
 			}
 			switch sel.Sel.Name {
 			case "Contains", "HasPrefix", "HasSuffix", "EqualFold":
 				for _, arg := range n.Args {
 					if isEzErrorMessageCall(arg, ezPkg) {
-						position := fset.Position(n.Pos())
+						position := fset.PositionFor(n.Pos(), false)
 						findings = append(findings, finding{
 							file: tf.shown,
 							abs:  tf.abs,
@@ -434,7 +445,7 @@ func checkEzMessageMatch(tf targetFile, fset *token.FileSet, file *ast.File) []f
 			matchesLeft := isEzErrorMessageCall(n.X, ezPkg) && isNonEmptyStringLit(n.Y)
 			matchesRight := isEzErrorMessageCall(n.Y, ezPkg) && isNonEmptyStringLit(n.X)
 			if matchesLeft || matchesRight {
-				position := fset.Position(n.Pos())
+				position := fset.PositionFor(n.Pos(), false)
 				findings = append(findings, finding{
 					file: tf.shown,
 					abs:  tf.abs,
@@ -484,8 +495,15 @@ func isEzErrorMessageCall(expr ast.Expr, ezPkg string) bool {
 	if !ok || sel.Sel.Name != "ErrorMessage" {
 		return false
 	}
-	ident, ok := sel.X.(*ast.Ident)
-	return ok && ident.Name == ezPkg
+	return isPackageName(sel.X, ezPkg)
+}
+
+// isPackageName reports whether expr is the name of the package imported as
+// name. The parser leaves Obj nil on the name of an import and sets it on one
+// that a declaration in the file, such as a parameter, shadows.
+func isPackageName(expr ast.Expr, name string) bool {
+	ident, ok := expr.(*ast.Ident)
+	return ok && ident.Name == name && ident.Obj == nil
 }
 
 func isNonEmptyStringLit(expr ast.Expr) bool {
@@ -509,7 +527,7 @@ func isNonEmptyStringLit(expr ast.Expr) bool {
 func isSuppressed(fset *token.FileSet, file *ast.File, src []byte, line int, rule string) bool {
 	for _, group := range file.Comments {
 		for _, comment := range group.List {
-			pos := fset.Position(comment.Pos())
+			pos := fset.PositionFor(comment.Pos(), false)
 			if pos.Line == line && nolintMatches(comment.Text, rule) {
 				return true
 			}
@@ -569,39 +587,62 @@ func nolintMatches(commentText, rule string) bool {
 	return false
 }
 
-// loadChangeFilter reads git diff against rev and untracked .go files so
-// built-in convention findings can be scoped to changed lines.
-func loadChangeFilter(rev string) (*changeFilter, error) {
-	rootOut, err := runGit("rev-parse", "--show-toplevel")
+// resolveRevision returns the object name of the single git revision rev, so
+// rev is never read as an option or a range by the commands that take it.
+func resolveRevision(rev string) (string, error) {
+	out, err := commandOutput("git", "rev-parse", "--verify", "--end-of-options", rev)
 	if err != nil {
-		return nil, ez.New(ez.EINVALID, "cannot resolve git repository for -since "+rev+": "+err.Error(), err)
+		return "", ez.New(ez.EINVALID, "cannot resolve -since "+rev+": "+ez.ErrorMessage(err), err)
+	}
+	// --verify accepts a range and prints a line for each of its ends.
+	resolved := strings.TrimSpace(out)
+	if strings.Contains(resolved, "\n") {
+		return "", ez.New(ez.EINVALID, "cannot resolve -since "+rev+": it is a range and not a single revision", nil)
+	}
+	return resolved, nil
+}
+
+// loadChangeFilter reads git diff against rev, as resolved by resolveRevision,
+// and untracked .go files so built-in convention findings can be scoped to
+// changed lines.
+func loadChangeFilter(rev string) (*changeFilter, error) {
+	rootOut, err := commandOutput("git", "rev-parse", "--show-toplevel")
+	if err != nil {
+		return nil, ez.New(ez.EINVALID, "cannot resolve the git repository for -since: "+ez.ErrorMessage(err), err)
 	}
 	repoRoot, err := resolvePath(strings.TrimSpace(rootOut))
 	if err != nil {
-		return nil, ez.New(ez.EINTERNAL, "cannot resolve repository root: "+err.Error(), err)
+		return nil, ez.Wrap(err)
 	}
 
-	diffOut, err := runGit("-c", "core.quotepath=false", "-c", "diff.noprefix=false", "diff", "--unified=0", "--no-color", "--diff-filter=AMCR", rev, "--")
+	// Each option pins a part of the output that the user's git configuration
+	// can change and parseDiffRanges depends on.
+	diffOut, err := commandOutput(
+		"git", "-c", "core.quotepath=true",
+		"diff", "--unified=0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv",
+		"--no-relative", "--src-prefix=a/", "--dst-prefix=b/", "--diff-filter=AMCR", rev, "--",
+	)
 	if err != nil {
-		return nil, ez.New(ez.EINVALID, "cannot diff against "+rev+": "+err.Error(), err)
+		return nil, ez.New(ez.EINVALID, "cannot diff against "+rev+": "+ez.ErrorMessage(err), err)
+	}
+	changed, err := parseDiffRanges(repoRoot, diffOut)
+	if err != nil {
+		return nil, ez.Wrap(err)
 	}
 
-	changed := parseDiffRanges(repoRoot, diffOut)
-
-	untrackedOut, err := runGit("-c", "core.quotepath=false", "ls-files", "--others", "--exclude-standard", "--full-name", "--", "*.go")
+	untrackedOut, err := commandOutput("git", "ls-files", "-z", "--others", "--exclude-standard", "--full-name", "--", ":(top)*.go")
 	if err != nil {
-		return nil, ez.New(ez.EINVALID, "cannot list untracked files: "+err.Error(), err)
+		return nil, ez.New(ez.EINVALID, "cannot list untracked files: "+ez.ErrorMessage(err), err)
 	}
 
 	untracked := map[string]bool{}
-	for _, rel := range strings.Split(untrackedOut, "\n") {
-		rel = strings.TrimSpace(rel)
+	for _, rel := range strings.Split(untrackedOut, "\x00") {
 		if rel == "" {
 			continue
 		}
 		abs, err := resolvePath(filepath.Join(repoRoot, filepath.FromSlash(rel)))
 		if err != nil {
-			continue
+			return nil, ez.Wrap(err)
 		}
 		untracked[abs] = true
 	}
@@ -612,8 +653,10 @@ func loadChangeFilter(rev string) (*changeFilter, error) {
 	}, nil
 }
 
-func runGit(args ...string) (string, error) {
-	cmd := exec.Command("git", args...)
+// commandOutput runs a command and returns its standard output. The message of
+// its error is what the command wrote to standard error.
+func commandOutput(name string, args ...string) (string, error) {
+	cmd := exec.Command(name, args...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -628,36 +671,56 @@ func runGit(args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
-func parseDiffRanges(repoRoot, diff string) map[string][]lineRange {
+func parseDiffRanges(repoRoot, diff string) (map[string][]lineRange, error) {
 	changed := map[string][]lineRange{}
 	currentFile := ""
+	// An added line that starts with "++ " looks like a "+++ " header, which
+	// only comes before the first hunk of a file.
+	inHeader := false
 
 	for _, line := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(line, "+++ ") {
-			path := strings.TrimPrefix(line, "+++ ")
-			if path == "/dev/null" {
-				currentFile = ""
-				continue
-			}
-			path = strings.TrimPrefix(path, "b/")
-			abs, err := resolvePath(filepath.Join(repoRoot, filepath.FromSlash(path)))
+		if strings.HasPrefix(line, "diff --git ") {
+			currentFile = ""
+			inHeader = true
+			continue
+		}
+		if inHeader && strings.HasPrefix(line, "+++ ") {
+			path, err := parseDiffPath(strings.TrimPrefix(line, "+++ "))
 			if err != nil {
-				currentFile = ""
-				continue
+				return nil, ez.Wrap(err)
 			}
-			currentFile = abs
+			currentFile, err = resolvePath(filepath.Join(repoRoot, filepath.FromSlash(path)))
+			if err != nil {
+				return nil, ez.Wrap(err)
+			}
 			continue
 		}
 
 		if currentFile == "" || !strings.HasPrefix(line, "@@ ") {
 			continue
 		}
+		inHeader = false
 		r, ok := parseHunkHeader(line)
 		if ok {
 			changed[currentFile] = append(changed[currentFile], r)
 		}
 	}
-	return changed
+	return changed, nil
+}
+
+// parseDiffPath returns the repository-relative path in a "+++ " header. Git
+// ends the header with a tab when the path has a space, and writes a path with
+// special characters as a C string, whose escapes Go also has.
+func parseDiffPath(header string) (string, error) {
+	path := strings.TrimSuffix(header, "\t")
+	if strings.HasPrefix(path, `"`) {
+		unquoted, err := strconv.Unquote(path)
+		if err != nil {
+			return "", ez.New(ez.EINTERNAL, "cannot read the path "+path+" in the output of git diff: "+err.Error(), err)
+		}
+		path = unquoted
+	}
+	return strings.TrimPrefix(path, "b/"), nil
 }
 
 // parseHunkHeader extracts the new-file line range from a unified diff header
