@@ -2,6 +2,12 @@
 
 Each section names the release its changes ship in; dates are on [GitHub releases](https://github.com/Vanclief/compose/releases), which also document the earlier versions.
 
+## v1.44.1
+
+### Highlights
+
+- **Scheduler: `WithClock` sets the clock of the minute loop, for tests.** A test of recurring jobs, such as two instances sharing a claimer, had to wait for a real minute boundary, up to a minute. `WithClock(now)` makes `Start` read `now` instead of `time.Now` to choose which boundaries are due, so a test can step its clock onto a boundary. Timers, the job and shutdown timeouts, claims and leases still run on the real clock or the database's. Nil is ignored, and without the option nothing changes.
+
 ## v1.44.0
 
 ### Highlights

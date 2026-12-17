@@ -79,7 +79,7 @@ type Scheduler struct {
 	shutdownTimeout time.Duration
 	jobTimeout      time.Duration
 	claimer         Claimer          // nil: every due boundary runs here
-	now             func() time.Time // time.Now by default; tests override to steer the minute loop
+	now             func() time.Time // the minute loop's clock; time.Now unless WithClock sets another
 
 	leaser     Leaser        // nil: ids exclude each other in this process only
 	leaseToken string        // random, prefixes the owner of every lease acquired here
@@ -274,9 +274,9 @@ func (s *Scheduler) runDue(ctx context.Context, first, last time.Time) {
 		if !due {
 			continue
 		}
-		claimTick := time.Time{}
+		var claimTick *time.Time
 		if s.claimer != nil {
-			claimTick = tick
+			claimTick = new(tick)
 		}
 		admitted := s.admit(ctx, r.id, r.job, admitSkip, claimTick)
 		if !admitted {
@@ -377,7 +377,7 @@ func latestDue(when Schedule, first, last time.Time) (time.Time, bool) {
 // for the lease of id once, and job is skipped when a run on another
 // instance holds it or the acquire fails.
 func (s *Scheduler) RunOnce(ctx context.Context, id string, job Job) bool {
-	return s.admit(ctx, id, job, admitSkip, time.Time{})
+	return s.admit(ctx, id, job, admitSkip, nil)
 }
 
 // Supersede starts job under id now when id is idle. When id is busy it
@@ -405,7 +405,7 @@ func (s *Scheduler) RunOnce(ctx context.Context, id string, job Job) bool {
 // process, likewise, a job queued as pending whose ctx is done by the time it
 // would run is dropped after this call already cancelled the run.
 func (s *Scheduler) Supersede(ctx context.Context, id string, job Job) bool {
-	return s.admit(ctx, id, job, admitSupersede, time.Time{})
+	return s.admit(ctx, id, job, admitSupersede, nil)
 }
 
 // RunNext starts job under id now when id is idle. When id is busy it replaces
@@ -419,15 +419,15 @@ func (s *Scheduler) Supersede(ctx context.Context, id string, job Job) bool {
 // second, and is skipped when its ctx ends first, the Scheduler stops, or its
 // job timeout plus 30 seconds passes.
 func (s *Scheduler) RunNext(ctx context.Context, id string, job Job) bool {
-	return s.admit(ctx, id, job, admitNext, time.Time{})
+	return s.admit(ctx, id, job, admitNext, nil)
 }
 
 // admit starts job on an idle id or, depending on mode, queues it as the busy
 // id's pending job. It reports whether the job was started or queued.
 // claimTick is the boundary the owner goroutine claims before job runs; it is
-// zero for a run that is not claimed. The id is busy from admission, so it
+// nil for a run that is not claimed. The id is busy from admission, so it
 // stays busy while the claim is in flight.
-func (s *Scheduler) admit(ctx context.Context, id string, job Job, mode admitMode, claimTick time.Time) bool {
+func (s *Scheduler) admit(ctx context.Context, id string, job Job, mode admitMode, claimTick *time.Time) bool {
 	if id == "" || job == nil || ctx.Err() != nil {
 		return false
 	}
@@ -472,14 +472,14 @@ func (s *Scheduler) admit(ctx context.Context, id string, job Job, mode admitMod
 // the lease is healthy runs on the same lease. Otherwise the lease is released
 // while the id is still busy, so a job admitted meanwhile queues as pending
 // and acquires its own lease after the release.
-func (s *Scheduler) own(ctx context.Context, id string, cancel context.CancelCauseFunc, job Job, mode admitMode, claimTick time.Time) {
+func (s *Scheduler) own(ctx context.Context, id string, cancel context.CancelCauseFunc, job Job, mode admitMode, claimTick *time.Time) {
 	var h *hold
 	for {
-		if claimTick.IsZero() {
+		if claimTick == nil {
 			h = s.invokeLeased(ctx, id, cancel, job, mode, h)
 		} else {
-			h = s.invokeClaimed(ctx, id, cancel, job, mode, claimTick)
-			claimTick = time.Time{}
+			h = s.invokeClaimed(ctx, id, cancel, job, mode, *claimTick)
+			claimTick = nil
 		}
 		cancel(nil)
 

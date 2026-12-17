@@ -51,6 +51,31 @@ func WithJobTimeout(d time.Duration) Option {
 	}
 }
 
+// WithClock sets the clock Start uses to schedule recurring jobs in tests.
+// Start reads now in place of time.Now at startup, after each wake and after
+// each dispatch. Nil is ignored.
+//
+// Advancing the clock does not wake Start. Start sets a real timer for the
+// time left until the next minute boundary. To keep the wait short, hold the
+// clock a few milliseconds before the boundary. Start repeats that short wait
+// until the clock reaches the boundary. Let Start read the clock at least
+// once before advancing it.
+//
+// The clock also determines which boundaries Start asks a Claimer to claim.
+// When testing with claims.NewBunStore, use a boundary in the past. The
+// PostgreSQL claimer refuses a boundary more than one minute ahead of the
+// database clock, and Start skips the job.
+//
+// Job and shutdown timeouts, claim and lease timeouts, lease durations and
+// logged job times still use the real clock or the store's clock.
+func WithClock(now func() time.Time) Option {
+	return func(s *Scheduler) {
+		if now != nil {
+			s.now = now
+		}
+	}
+}
+
 // WithClaimer makes recurring jobs run on one instance per minute boundary:
 // before a due recurring job runs, the Scheduler claims the boundary from c
 // and skips the run unless the claim is won (see Claimer). Run every
