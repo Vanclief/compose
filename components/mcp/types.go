@@ -12,13 +12,30 @@
 // Config.Tools promotes chosen catalog functions to tools of their own, for
 // clients that should call them without searching and describing first.
 // Server.Call invokes a function in-process without the MCP transport, and
-// Function.InputSchema is the JSON Schema a promoted tool advertises, so a
-// host that embeds its own agent can build a tool list from the same
-// catalog. A promoted tool is named by Function.ToolName, units.list as
+// Function.InputSchema describes its flat arguments. A host that embeds
+// its own agent can build a tool list from the same catalog.
+// A promoted tool is named by Function.ToolName, units.list as
 // units-list. Server.Tools lists the registered tools themselves, with the
 // descriptions, schemas and hints a client sees, and Server.CallTool runs
 // one in-process with the REST headers given and returns the text a client
 // would get, so such a host can offer its model exactly the MCP tools.
+//
+// To keep a list within MaxOutputBytes, pass fields outside args to
+// call_function. For example, ["profiles.id", "next_cursor", "has_next_page"]
+// keeps the id of every profile and the two page markers. For a bare array
+// use ["id"]. Paths start at the response root, cross arrays automatically
+// and use dots between keys. Selecting a parent keeps all of its children.
+// Omit fields for the original response.
+//
+// With scripts enabled, a read-only list that takes cursor and returns
+// next_cursor and has_next_page can be counted in one run_script call:
+//
+//	const result = paginate_all(api.finance.list_billing_profiles, {limit: 50}, "profiles", 1000)
+//	return {count: result.count, complete: result.complete}
+//
+// The last argument caps the merged rows (default 1000). The count is
+// result.rows.length and complete is false if the cap cut the list short.
+// Every page counts against MaxCalls and is subject to the usual limits.
 //
 // The catalog is derived from the document alone. Modules are the operation
 // tags, functions are the operations, terms are the named component schemas.
@@ -107,6 +124,9 @@ type Config struct {
 	// ^[a-zA-Z0-9_-]{1,64}$, one with an argument name that does not match
 	// ^[a-zA-Z0-9_.-]{1,64}$ (the Claude API's rule for property names), one
 	// whose input schema has more than 1000 nodes, or a name given twice.
+	// A promoted tool also takes optional fields to select response paths,
+	// unless its function already takes fields or accepts arbitrary keys.
+	// In either case call_function accepts fields separately from args.
 	Tools []string
 	// MaxOutputBytes caps the text of one tool result. A longer result is cut
 	// and ends with an "[incomplete: output cut at N bytes of M ...]" note,

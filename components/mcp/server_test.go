@@ -523,6 +523,7 @@ func TestServerTruncatesOutput(t *testing.T) {
 	require.Contains(t, text, "\n\n[incomplete: output cut at 24000 bytes of ")
 	assert.True(t, strings.HasSuffix(text, ". Narrow the request: a module, a query or fewer names or terms for a catalog tool, filters or a smaller page size for a read-only function. Do not repeat a write.]"), text[24000:])
 	assert.NotContains(t, text[24000:], "run_script")
+	assert.Contains(t, text[24000:], "Largest first-row fields: name, id.")
 	assert.Less(t, len(text), 24300)
 
 	// A failed result is cut without the hint: its error line comes first
@@ -543,7 +544,7 @@ func TestServerTruncatesOutput(t *testing.T) {
 	require.Contains(t, text, "\n\n[incomplete: output cut at 24000 bytes of ")
 	assert.True(t, strings.HasSuffix(text, " For one large response of a read-only function, use run_script (where allowed): the script receives the whole response (up to 4 MiB, memory permitting) and returns only the field or slice you need. Do not repeat a write.]"), text[24000:])
 	assert.Contains(t, text[24000:], "for a read-only function. For one large response")
-	assert.Less(t, len(text), 24000+len(server.cutHint)+64)
+	assert.Less(t, len(text), 24000+len(server.cutHint)+160)
 }
 
 func TestServerComposite(t *testing.T) {

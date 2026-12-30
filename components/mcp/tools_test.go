@@ -17,6 +17,11 @@ import (
 	"github.com/vanclief/compose/components/rest/reference"
 )
 
+const fieldsSchemaJSON = `{
+	"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 50,
+	"description": "Response paths to keep, e.g. profiles.id and next_cursor. Arrays keep their rows."
+}`
+
 // promotedConfig is the shop config with an operation, a destructive
 // operation and a composite promoted.
 func promotedConfig(t *testing.T) Config {
@@ -66,7 +71,8 @@ func TestServerPromotedToolsList(t *testing.T) {
 			"order_id": {"type": "integer"},
 			"sku": {"type": "string", "description": "Stock keeping unit"},
 			"quantity": {"type": "integer"},
-			"note": {"type": "string"}
+			"note": {"type": "string"},
+			"fields": `+fieldsSchemaJSON+`
 		},
 		"required": ["order_id", "sku", "quantity"],
 		"additionalProperties": false
@@ -85,7 +91,10 @@ func TestServerPromotedToolsList(t *testing.T) {
 	assert.Equal(t, "Summarize an order\nReads the order and counts two catalog items.\nReturns OrderSummary", summary.Description)
 	assert.JSONEq(t, `{
 		"type": "object",
-		"properties": {"order_id": {"type": "integer", "description": "Order to summarize"}},
+		"properties": {
+			"order_id": {"type": "integer", "description": "Order to summarize"},
+			"fields": `+fieldsSchemaJSON+`
+		},
 		"required": ["order_id"],
 		"additionalProperties": false
 	}`, schemaJSON(t, summary.InputSchema))
@@ -391,7 +400,10 @@ func TestServerPromotedToolsSameArgName(t *testing.T) {
 	require.NotNil(t, tools["items-get"])
 	assert.JSONEq(t, `{
 		"type": "object",
-		"properties": {"id": {"type": "integer"}},
+		"properties": {
+			"id": {"type": "integer"},
+			"fields": `+fieldsSchemaJSON+`
+		},
 		"required": ["id"],
 		"additionalProperties": false
 	}`, schemaJSON(t, tools["items-get"].InputSchema))
@@ -400,7 +412,10 @@ func TestServerPromotedToolsSameArgName(t *testing.T) {
 	require.NotNil(t, tools["items-find"])
 	assert.JSONEq(t, `{
 		"type": "object",
-		"properties": {"q": {"type": "string"}},
+		"properties": {
+			"q": {"type": "string"},
+			"fields": `+fieldsSchemaJSON+`
+		},
 		"required": ["q"],
 		"additionalProperties": false
 	}`, schemaJSON(t, tools["items-find"].InputSchema))

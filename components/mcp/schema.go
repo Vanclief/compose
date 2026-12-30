@@ -29,8 +29,8 @@ func (f *Function) ToolName() string {
 // the schema is also too large for a model to use.
 const maxSchemaNodes = 1000
 
-// InputSchema is the JSON schema of the function's flat arguments, the one
-// a promoted tool advertises.
+// InputSchema is the JSON schema of the function's flat arguments. A
+// promoted tool may also offer fields to project the result (Config.Tools).
 //
 // For an operation it has one property per argument, with the full JSON
 // Schema of each argument, refs resolved, the required arguments in

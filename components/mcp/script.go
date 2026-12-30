@@ -77,7 +77,7 @@ const (
 // scriptDescription fills them. The output limit is the one a reader hits;
 // a result over the result limit, maxScriptResultBytes, fails instead of
 // being cut.
-const scriptUsage = `Run a short JavaScript program that chains several function calls in one round trip. The program is the body of a function: use return to send back the result, encoded as JSON. Call api.<module>.<function>({...}) with the same flat arguments as call_function; the call is synchronous and returns the parsed response, or throws an Error whose message carries the REST error code (also in e.code), so try/catch works. console.log(...) lines are returned after the result. Limits: %s timeout, %d function calls, %s, no network, filesystem, timers or modules. A function response the script receives is whole up to %d MiB, memory permitting (a larger one throws); a result over %d MiB fails, and the tool's text (the result, then the console.log lines) is cut past %d bytes, so return only what you need. Use search_functions and describe_function to learn which functions exist and their arguments.`
+const scriptUsage = `Run JavaScript as a function body. Return a JSON value. api.<module>.<function>({...}) takes flat arguments, returns parsed JSON synchronously or throws an Error with e.code. For cursor lists, paginate_all(api.module.list, args, "rowsKey", maxRows) follows next_cursor while has_next_page and returns {rows,count,complete}. Pass a read-only function. maxRows defaults to 1000. A partial count has complete=false. console.log(...) lines follow the result. Limits: %s timeout, %d function calls, %s, no network, filesystem, timers or modules. A function response the script receives is whole up to %d MiB, memory permitting (a larger one throws); a result over %d MiB fails, and the tool's text (the result, then the console.log lines) is cut past %d bytes, so return only what you need. Use search_functions and describe_function to learn which functions exist and their arguments.`
 
 // scriptDescription is the run_script tool description with the configured
 // limits and maxOutput, the output limit of the server.
@@ -296,6 +296,7 @@ const scriptShim = `(function (names, writes, maxLogBytes, maxErrorChars) {
 	// sloppy code, with a TypeError in strict code.
 	Object.defineProperty(ScriptError, "prepareStackTrace", { value: undefined, writable: false, configurable: false });
 	const api = Object.create(null);
+	const readers = new Set();
 	// Built now: when a reply cannot be read for lack of memory, throwing
 	// this needs none.
 	const unread = freeze(new ScriptError("out of memory: the response could not be read"));
@@ -306,7 +307,8 @@ const scriptShim = `(function (names, writes, maxLogBytes, maxErrorChars) {
 			api[module] = Object.create(null);
 		}
 		// A function that writes gets its own, since its changes stay.
-		const lost = hasOwn.call(writes, name) ? freeze(new ScriptError(name + " may have been called, but its response could not be read; any changes it made stay")) : null;
+		const write = hasOwn.call(writes, name);
+		const lost = write && writes[name] ? freeze(new ScriptError(name + " may have been called, but its response could not be read; any changes it made stay")) : null;
 		api[module][name.slice(dot + 1)] = function (args) {
 			const text = args === undefined || args === null ? "" : ScriptString(stringify(args));
 			// call throws only before the host ran; an unread reply is undefined.
@@ -330,6 +332,9 @@ const scriptShim = `(function (names, writes, maxLogBytes, maxErrorChars) {
 			}
 			throw e;
 		};
+		if (!write) {
+			readers.add(api[module][name.slice(dot + 1)]);
+		}
 	}
 	const format = function (value) {
 		if (typeof value === "string") {
@@ -351,6 +356,41 @@ const scriptShim = `(function (names, writes, maxLogBytes, maxErrorChars) {
 		return apply(toString, value, []);
 	};
 	globalThis.api = api;
+	globalThis.paginate_all = function (list, args, key, maxRows = 1000) {
+		if (!readers.has(list)) {
+			throw new ScriptError("paginate_all needs a read-only api function");
+		}
+		if (!Number.isSafeInteger(maxRows) || maxRows < 1) {
+			throw new ScriptError("maxRows must be a positive integer");
+		}
+		const request = {...args};
+		const seen = new Set([request.cursor]);
+		const rows = [];
+		for (;;) {
+			const page = list(request);
+			if (!page || !Array.isArray(page[key])) {
+				throw new ScriptError("expected an array at " + key);
+			}
+			if (typeof page.has_next_page !== "boolean") {
+				throw new ScriptError("expected a boolean has_next_page");
+			}
+			for (const row of page[key]) {
+				if (rows.length === maxRows) {
+					return {rows, count: rows.length, complete: false};
+				}
+				rows.push(row);
+			}
+			if (!page.has_next_page || rows.length === maxRows) {
+				return {rows, count: rows.length, complete: !page.has_next_page};
+			}
+			const cursor = page.next_cursor;
+			if (typeof cursor !== "string" || !cursor || seen.has(cursor)) {
+				throw new ScriptError("missing or repeated next_cursor");
+			}
+			seen.add(cursor);
+			request.cursor = cursor;
+		}
+	};
 	globalThis.console = {
 		log: function (...values) {
 			let line = values.map(format).join(" ");
@@ -568,14 +608,14 @@ func (e *scriptEngine) execute(ctx context.Context, run *scriptRun, code string)
 }
 
 // scriptShimText is the shim applied to the catalog's function names, the
-// names of those that may write as the keys of an object, and the caps.
+// write functions mapped to whether writes are allowed, and the caps.
 func scriptShimText(cat *Catalog, allowWrites bool) (string, error) {
 	names := []string{}
 	writes := map[string]bool{}
 	for _, f := range cat.Functions() {
 		names = append(names, f.Name)
-		if allowWrites && !f.ReadOnly {
-			writes[f.Name] = true
+		if !f.ReadOnly {
+			writes[f.Name] = allowWrites
 		}
 	}
 	namesJSON, err := json.Marshal(names)
