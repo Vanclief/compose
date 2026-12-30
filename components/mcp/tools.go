@@ -63,8 +63,9 @@ const (
 )
 
 type callInput struct {
-	Name string         `json:"name" jsonschema:"full function name, module.function"`
-	Args map[string]any `json:"args,omitempty" jsonschema:"one flat object merging the path, query and body arguments listed by search_functions or describe_function"`
+	Name   string         `json:"name" jsonschema:"full function name, module.function"`
+	Args   map[string]any `json:"args,omitempty" jsonschema:"one flat object merging the path, query and body arguments listed by search_functions or describe_function"`
+	Fields []string       `json:"fields,omitempty" jsonschema:"Response paths to keep, e.g. profiles.id and next_cursor. Arrays keep their rows."`
 }
 
 type scriptInput struct {
@@ -97,7 +98,7 @@ func callDescription(maxOutput int, scripts bool) string {
 		around += " or use run_script to return only the part you need"
 	}
 	return "Call one function by its full name, module.function. args is one flat object merging the path, query " +
-		"and body arguments listed by search_functions or describe_function; omit it when there are none. Returns the JSON response. " +
+		"and body arguments listed by search_functions or describe_function; omit it when there are none. Returns the JSON response. Use fields outside args to keep only selected dot-separated paths. " +
 		fmt.Sprintf("A response longer than %d bytes is cut and ends with an [incomplete: ...] note; %s; do not repeat a write. ", maxOutput, around) +
 		"Errors come back as one line, error <code>: <message>; invalid arguments also show the argument list. " +
 		"Some functions write data: read their description first."
@@ -187,7 +188,7 @@ func (s *Server) registerTools() error {
 	}
 
 	callAnnotations := &mcp.ToolAnnotations{DestructiveHint: boolPtr(true), OpenWorldHint: boolPtr(false)}
-	err = addTool(s, &mcp.Tool{Name: "call_function", Description: callDescription(s.maxOutput, s.cfg.Script.Enabled), Annotations: callAnnotations}, s.callFunction)
+	err = addTool(s, &mcp.Tool{Name: "call_function", Description: callDescription(s.maxOutput, s.cfg.Script.Enabled), Annotations: callAnnotations}, s.callFunction, "fields")
 	if err != nil {
 		return ez.Wrap(err)
 	}
@@ -580,6 +581,7 @@ func (s *Server) addFunctionTool(name string) error {
 	if err != nil {
 		return ez.Wrap(err)
 	}
+	projects := addFields(schema)
 	_, err = json.Marshal(schema)
 	if err != nil {
 		return ez.New(ez.EINVALID, fmt.Sprintf("mcp: Config.Tools names %q, whose input schema cannot be encoded: %v", name, err), err)
@@ -622,7 +624,15 @@ func (s *Server) addFunctionTool(name string) error {
 				return s.callErrorText(name, ez.New(ez.EINVALID, "mcp: arguments of "+name+" must be a JSON object", err)), true
 			}
 		}
-		return s.callFunction(ctx, req, call, callInput{Name: name, Args: args})
+		in := callInput{Name: name, Args: args}
+		if projects {
+			fields, err := takeFields(args)
+			if err != nil {
+				return errorText(err), true
+			}
+			in.Fields = fields
+		}
+		return s.callFunction(ctx, req, call, in)
 	}
 	prepare := func(args json.RawMessage) (toolHandler, string) {
 		return func(ctx context.Context, req *mcp.CallToolRequest, call *caller) (string, bool) {
@@ -761,7 +771,11 @@ func (s *Server) runTool(ctx context.Context, name string, handle func() (string
 		// a response, which a failed call has none of.
 		return truncate(text, s.maxOutput, ""), failed
 	}
-	return truncate(text, s.maxOutput, s.cutHint), failed
+	hint := s.cutHint
+	if len(text) > s.maxOutput && (name == "call_function" || s.promoted[name] != "") {
+		hint = rowHint(text) + hint
+	}
+	return truncate(text, s.maxOutput, hint), failed
 }
 
 // bearerToken returns the bearer token of the HTTP request behind req, or ""
@@ -813,15 +827,24 @@ func (s *Server) whoami(ctx context.Context, req *mcp.CallToolRequest, call *cal
 // callFunction dispatches one function. An invalid-argument error is
 // followed by the function description so the agent can fix the call.
 func (s *Server) callFunction(ctx context.Context, req *mcp.CallToolRequest, call *caller, in callInput) (string, bool) {
+	// Validate the projection before dispatch. A call may write data.
+	fields, err := selectFields(in.Fields)
+	if err != nil {
+		return errorText(err), true
+	}
 	name := strings.TrimSpace(in.Name)
 	// in.Args was decoded by unmarshalExact, for call_function and for a
 	// promoted tool alike.
 	exactNumbers(in.Args)
 	raw, err := call.Call(ctx, name, in.Args)
-	if err == nil {
-		return string(raw), false
+	if err != nil {
+		return s.callErrorText(name, err), true
 	}
-	return s.callErrorText(name, err), true
+	text, err := fields.apply(raw)
+	if err != nil {
+		return errorText(err), true
+	}
+	return text, false
 }
 
 // callErrorText is the error line of a failed call. An invalid-argument

@@ -393,6 +393,8 @@ func TestScriptDescription(t *testing.T) {
 	assert.Contains(t, text, "read-only functions only, no network, filesystem, timers or modules. A function response the script receives is whole up to 4 MiB, memory permitting (a larger one throws); a result over 1 MiB fails, and the tool's text (the result, then the console.log lines) is cut past 24000 bytes, so return only what you need.")
 	assert.NotContains(t, text, "KiB")
 	assert.Contains(t, text, "api.<module>.<function>({...})")
+	assert.Contains(t, text, "paginate_all(")
+	assert.Contains(t, text, "{rows,count,complete}")
 	assert.Contains(t, text, "search_functions")
 	assert.Contains(t, text, "describe_function")
 	assert.NotContains(t, text, "%")

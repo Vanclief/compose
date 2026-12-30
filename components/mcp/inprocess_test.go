@@ -56,7 +56,8 @@ func TestServerToolsList(t *testing.T) {
 			"order_id": {"type": "integer"},
 			"sku": {"type": "string", "description": "Stock keeping unit"},
 			"quantity": {"type": "integer"},
-			"note": {"type": "string"}
+			"note": {"type": "string"},
+			"fields": `+fieldsSchemaJSON+`
 		},
 		"required": ["order_id", "sku", "quantity"],
 		"additionalProperties": false
